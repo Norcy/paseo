@@ -25,7 +25,7 @@ export interface UsagePreferences {
 }
 
 export const DEFAULT_USAGE_PREFERENCES: UsagePreferences = {
-  displayAs: "used",
+  displayAs: "remaining",
   pins: null,
   serverId: null,
   cardOrder: [],
@@ -38,7 +38,7 @@ const cardVisibilitySchema = z.record(z.string(), z.boolean()).optional().catch(
 
 export const UsagePreferencesSchema = z
   .object({
-    displayAs: z.enum(["used", "remaining"]).catch("used"),
+    displayAs: z.enum(["used", "remaining"]).catch(DEFAULT_USAGE_PREFERENCES.displayAs),
     pins: pinsSchema.nullable().optional().catch(null),
     // COMPAT(usagePinSelection): added in v0.11, remove after 2027-04-02.
     // Old [] meant defaults. Read it only when the new selection is absent.

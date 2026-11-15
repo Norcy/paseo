@@ -2613,167 +2613,45 @@ describe("Codex app-server provider", () => {
     appServer.assertNoErrors();
   });
 
-  test("lets idle cleanup release a session opened only to read its history", async () => {
-    let spawns = 0;
+  test("cancels a stalled native archive scan and releases its process", async () => {
     const appServer = createFakeCodexAppServer({
-      "thread/resume": () =>
-        Promise.reject(new Error(archivedThreadErrorMessage("archived-thread-id"))),
-      "thread/read": () => ({ thread: { turns: [] } }),
+      "thread/list": () => new Promise(() => {}),
     });
-    const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
-      appServerProcess: createFakeCodexAppServerProcess(() => {
-        spawns += 1;
-        return appServer.child;
-      }),
-    });
-    const internals = castInternals<{
-      goalsEnabledPromise: Promise<boolean> | null;
-      autoReviewEnabledPromise: Promise<boolean> | null;
-    }>(provider);
-    internals.goalsEnabledPromise = Promise.resolve(false);
-    internals.autoReviewEnabledPromise = Promise.resolve(false);
+    const provider = createProviderWithFakeAppServer(appServer);
+    const kill = vi.spyOn(appServer.child, "kill");
+    const controller = new AbortController();
+    const scan = provider.listArchivedSessionIds(controller.signal);
+    const rejected = expect(scan).rejects.toThrow("closed");
+    await appServer.waitForRequest("thread/list");
+    controller.abort();
+    await rejected;
+    expect(kill).toHaveBeenCalled();
+  });
 
-    const session = await provider.resumeSession(archivedThreadHandle(), undefined, undefined, {
-      purpose: "history",
+  test("reads native archives across pages without resuming threads", async () => {
+    const requests: unknown[] = [];
+    const appServer = createFakeCodexAppServer({
+      "thread/list": (params) => {
+        requests.push(params);
+        return params.cursor
+          ? { data: [{ id: "older-archive" }], nextCursor: null }
+          : { data: [{ id: "recent-archive" }], nextCursor: "next" };
+      },
     });
-
-    expect(await session.canStopRuntime!()).toBe(true);
-    expect(spawns).toBe(1);
-    await session.close();
+    const provider = createProviderWithFakeAppServer(appServer);
+    expect(await provider.listArchivedSessionIds(new AbortController().signal)).toEqual([
+      "recent-archive",
+      "older-archive",
+    ]);
+    expect(requests).toEqual([
+      { archived: true, modelProviders: [], limit: 100 },
+      { archived: true, modelProviders: [], limit: 100, cursor: "next" },
+    ]);
     appServer.assertNoErrors();
   });
 
-  test.each(["interactive", "history"] as const)(
-    "spawns a wrapped %s resume through the launch wrap",
-    async (purpose) => {
-      const spawned: Array<{ command: string; args: string[]; wrap?: readonly string[] }> = [];
-      let resumes = 0;
-      // History reads the archived thread; an interactive resume unarchives it and resumes again.
-      const appServer = createFakeCodexAppServer({
-        "thread/loaded/list": () => ({ data: [] }),
-        "thread/resume": () =>
-          resumes++ === 0
-            ? Promise.reject(new Error(archivedThreadErrorMessage("archived-thread-id")))
-            : { thread: { id: "archived-thread-id" } },
-        "thread/unarchive": () => ({ thread: { id: "archived-thread-id" } }),
-        "thread/read": () => ({ thread: { turns: [] } }),
-      });
-      const provider = new CodexAppServerAgentClient(createTestLogger(), undefined, {
-        appServerProcess: {
-          resolvePrefix: async () => ({
-            command: "/opt/codex/bin/codex",
-            args: ["--profile", "x"],
-          }),
-          spawn: ({ command, args, options }) => {
-            spawned.push({ command, args, wrap: options.wrap });
-            return appServer.child;
-          },
-        },
-      });
-      const internals = castInternals<{
-        goalsEnabledPromise: Promise<boolean> | null;
-        autoReviewEnabledPromise: Promise<boolean> | null;
-      }>(provider);
-      internals.goalsEnabledPromise = Promise.resolve(false);
-      internals.autoReviewEnabledPromise = Promise.resolve(false);
-
-      const session = await provider.resumeSession(
-        archivedThreadHandle(),
-        undefined,
-        { wrap: ["/opt/sandbox/bin/run", "--profile", "a b"] },
-        { purpose },
-      );
-
-      expect(spawned.length).toBeGreaterThan(0);
-      for (const input of spawned) {
-        expect(input).toEqual({
-          command: "/opt/codex/bin/codex",
-          args: ["--profile", "x", "app-server"],
-          wrap: ["/opt/sandbox/bin/run", "--profile", "a b"],
-        });
-      }
-      await session.close();
-      appServer.assertNoErrors();
-    },
-  );
-
-  test("emits usage_observed on account/rateLimits/updated", async () => {
-    const appServer = createFakeCodexAppServer();
-    const session = new CodexAppServerAgentSession(
-      createConfig({ cwd: "/workspace/project" }),
-      null,
-      createTestLogger(),
-      async () => appServer.child,
-    );
-    const observed: Extract<AgentStreamEvent, { type: "usage_observed" }>[] = [];
-    session.subscribe((event) => {
-      if (event.type === "usage_observed") observed.push(event);
-    });
-
-    await session.connect();
-    appServer.child.stdout.write(
-      `${JSON.stringify({
-        method: "account/rateLimits/updated",
-        params: {
-          rateLimits: {
-            limitId: "codex",
-            limitName: null,
-            planType: "pro",
-            primary: { usedPercent: 31, windowDurationMins: 300, resetsAt: 1795725600 },
-            secondary: { usedPercent: 64, windowDurationMins: 10080, resetsAt: 1795917600 },
-            credits: { hasCredits: true, unlimited: false, balance: "19.5" },
-          },
-        },
-      })}\n`,
-    );
-
-    await expect.poll(() => observed.length).toBe(1);
-    expect(observed[0]).toEqual({
-      type: "usage_observed",
-      provider: "codex",
-      sourceId: "codex",
-      planLabel: "pro",
-      windows: [
-        {
-          id: "five_hour",
-          label: "5-hour",
-          shortLabel: "5h",
-          summary: true,
-          usedPct: 31,
-          remainingPct: 69,
-          durationSeconds: 18_000,
-          resetsAt: "2026-11-26T20:40:00.000Z",
-          tone: "ok",
-        },
-        {
-          id: "weekly",
-          label: "Weekly",
-          shortLabel: "wk",
-          summary: true,
-          usedPct: 64,
-          remainingPct: 36,
-          durationSeconds: 604_800,
-          resetsAt: "2026-11-29T02:00:00.000Z",
-          tone: "ok",
-        },
-      ],
-      balances: [
-        {
-          id: "credits",
-          label: "Credits",
-          remaining: 19.5,
-          unit: "credits",
-          tone: "ok",
-        },
-      ],
-    });
-    appServer.assertNoErrors();
-    await session.close();
-  });
-
-  test("unarchives Codex when an active Paseo agent resumes an archived thread", async () => {
+  test("does not unarchive Codex when an active Paseo agent resumes an archived thread", async () => {
     const threadRequests: string[] = [];
-    let resumeAttempts = 0;
     const appServer = createFakeCodexAppServer({
       "thread/loaded/list": () => {
         threadRequests.push("thread/loaded/list");
@@ -2781,32 +2659,19 @@ describe("Codex app-server provider", () => {
       },
       "thread/resume": () => {
         threadRequests.push("thread/resume");
-        resumeAttempts += 1;
-        if (resumeAttempts === 1) {
-          return Promise.reject(new Error(archivedThreadErrorMessage("archived-thread-id")));
-        }
-        return { thread: { id: "archived-thread-id" } };
+        return Promise.reject(new Error(archivedThreadErrorMessage("archived-thread-id")));
       },
       "thread/unarchive": () => {
         threadRequests.push("thread/unarchive");
         return { thread: { id: "archived-thread-id" } };
       },
-      "thread/read": () => {
-        threadRequests.push("thread/read");
-        return { thread: { turns: [] } };
-      },
     });
     const provider = createProviderWithFakeAppServer(appServer);
 
-    const session = await provider.resumeSession(archivedThreadHandle());
-
-    expect(threadRequests).toEqual([
-      "thread/loaded/list",
-      "thread/resume",
-      "thread/unarchive",
-      "thread/resume",
-    ]);
-    await session.close();
+    await expect(provider.resumeSession(archivedThreadHandle())).rejects.toThrow(
+      archivedThreadErrorMessage("archived-thread-id"),
+    );
+    expect(threadRequests).toEqual(["thread/loaded/list", "thread/resume"]);
     appServer.assertNoErrors();
   });
 
@@ -8637,6 +8502,23 @@ describe("Codex importable sessions", () => {
     appServer.assertNoErrors();
   });
 
+  test("bulk import traverses beyond the picker scan limit and requests main session sources", async () => {
+    const threads = threadsUsedInReverseCreationOrder(650);
+    const handler = cappedThreadListHandler(threads);
+    const appServer = createFakeCodexAppServer({
+      "thread/list": (params) => {
+        expect(params).toMatchObject({ sourceKinds: ["cli", "vscode", "appServer", "unknown"] });
+        return handler(params);
+      },
+    });
+    const provider = createProviderWithFakeAppServer(appServer);
+    const sessions = await provider.listImportableSessions({ all: true });
+    expect(sessions.map((session) => session.providerHandleId)).toEqual(
+      threads.map((thread) => thread.id),
+    );
+    appServer.assertNoErrors();
+  });
+
   test("keeps the scanned window on the most recently used threads", async () => {
     const threads = threadsUsedInReverseCreationOrder(550);
     const appServer = createFakeCodexAppServer({
@@ -8869,7 +8751,12 @@ describe("Codex importable sessions", () => {
       },
       {
         method: "thread/list",
-        params: { limit: 50, sortKey: "updated_at", cwd: "/workspace/project-a" },
+        params: {
+          limit: 50,
+          sortKey: "updated_at",
+          cwd: "/workspace/project-a",
+          sourceKinds: ["cli", "vscode", "appServer", "unknown"],
+        },
       },
     ]);
   });

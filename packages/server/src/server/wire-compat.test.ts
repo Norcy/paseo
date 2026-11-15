@@ -121,6 +121,8 @@ class InMemoryAgentManager {
     return undefined;
   }
 
+  async refreshNativeArchives() {}
+
   fetchTimeline(_agentId: string, options?: AgentTimelineFetchOptions) {
     return this.timeline.fetch({ agentId: "agent-1" }, options);
   }
