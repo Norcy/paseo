@@ -491,6 +491,7 @@ export const ko: TranslationResources = {
     },
   },
   importSession: {
+    bulk: en.importSession.bulk,
     chooseHostTitle: "호스트에서 가져오기",
     title: "세션 가져오기",
     searchPlaceholder: "세션 검색...",

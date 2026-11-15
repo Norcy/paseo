@@ -9,7 +9,7 @@ describe("presentation capabilities per target", () => {
       usesCompactBottomSheet: true,
       usesDesktopPopoverSpacing: false,
       showsSidebarServiceStatus: false,
-      initialUiBaseFontSize: 15,
+      initialUiBaseFontSize: 16,
       initialContentFontSize: 16,
       usesMobileContentFontMigration: true,
       composerMinInputHeight: 30,

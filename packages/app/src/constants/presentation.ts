@@ -29,7 +29,7 @@ export function resolvePresentationCapabilities(input: {
     usesCompactBottomSheet: input.isNative,
     usesDesktopPopoverSpacing: input.isWeb,
     showsSidebarServiceStatus: !input.isNative,
-    initialUiBaseFontSize: input.isNative ? 15 : FONT_SIZE.base,
+    initialUiBaseFontSize: input.isNative ? 16 : FONT_SIZE.base,
     initialContentFontSize: input.isNative ? 16 : FONT_SIZE.content,
     usesMobileContentFontMigration: input.isNative,
     composerMinInputHeight: input.isWeb ? 46 : 30,

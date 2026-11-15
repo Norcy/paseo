@@ -20,8 +20,12 @@ const config = getDefaultConfig(projectRoot);
 if (!config.resolver.assetExts.includes("woff2")) {
   config.resolver.assetExts.push("woff2");
 }
-// The suffix invalidates transform caches written before inline requires.
-config.cacheVersion = `${isWatchdogBuild ? "watchdog" : "standard"}-inline-requires`;
+config.cacheVersion = [
+  isWatchdogBuild ? "watchdog" : "standard",
+  isFdroidBuild ? "fdroid" : "full",
+  process.env.PASEO_PROFILE_BUILD === "1" ? "profile" : "normal",
+  "inline-requires",
+].join("-");
 
 // Inline requires: a named, default or namespace import becomes a `require` at each use, so a
 // module evaluates when the code that uses it first runs, not when the bundle loads. Cold start

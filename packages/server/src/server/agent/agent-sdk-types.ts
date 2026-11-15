@@ -631,6 +631,8 @@ export interface AgentSlashCommand {
 export interface ListImportableSessionsOptions {
   /** Aborts provider work when the caller stops waiting for a listing. */
   signal?: AbortSignal;
+  /** Codex bulk import traverses every page instead of a bounded picker window. */
+  all?: boolean;
   providerOptions?: ProviderOptions;
   limit?: number;
   /** Optional case-insensitive descriptor search text. */
@@ -1113,6 +1115,8 @@ export interface AgentClient {
    * Archive a durable native session (best-effort). Runtime release belongs to AgentSession.close().
    * Called when Paseo archives an agent so the provider's own UI reflects the same state.
    */
+  /** Return positively confirmed native archives; absence never implies restoration. */
+  listArchivedSessionIds?(signal: AbortSignal): Promise<string[]>;
   archiveNativeSession?(handle: AgentPersistenceHandle): Promise<void>;
   /**
    * Unarchive a durable native session in the provider.

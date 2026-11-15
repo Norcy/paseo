@@ -7,6 +7,7 @@ import FolderPlus from "lucide-react-native/icons/folder-plus";
 import Plus from "lucide-react-native/icons/plus";
 import Server from "lucide-react-native/icons/server";
 import Settings from "lucide-react-native/icons/settings";
+import Import from "lucide-react-native/icons/import";
 import { withUnistyles } from "react-native-unistyles";
 import { HostStatusIcon } from "@/hosts/host-status-icon";
 import type { SidebarFooterAction } from "@/components/sidebar-footer-layout";
@@ -34,8 +35,10 @@ const ThemedCircleGauge = withUnistyles(CircleGauge);
 const ThemedServer = withUnistyles(Server);
 const ThemedCircleHelp = withUnistyles(CircleHelp);
 const ThemedSettings = withUnistyles(Settings);
+const ThemedImport = withUnistyles(Import);
 const ThemedPlus = withUnistyles(Plus);
 const addProjectLeading = <ThemedFolderPlus size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
+const importLeading = <ThemedImport size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const usageLeading = <ThemedCircleGauge size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const hostsLeading = <ThemedServer size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
 const helpLeading = <ThemedCircleHelp size={ICON_SIZE.sm} uniProps={mutedIconMapping} />;
@@ -50,6 +53,7 @@ export interface SidebarFooterOverflowMenuProps {
   actions: readonly SidebarFooterAction[];
   labels: { addProject: string; hosts: string; settings: string; usage: string };
   onAddProject: () => void;
+  onImportCodex: () => void;
   onSettings: () => void;
   onAddHost: () => void;
   onManageHosts: () => void;
@@ -65,6 +69,7 @@ export function SidebarFooterOverflowMenu({
   actions,
   labels,
   onAddProject,
+  onImportCodex,
   onSettings,
   onAddHost,
   onManageHosts,
@@ -118,6 +123,17 @@ export function SidebarFooterOverflowMenu({
             onSelect={onAddProject}
           >
             {labels.addProject}
+          </DropdownMenuItem>
+        );
+      case "import-codex":
+        return (
+          <DropdownMenuItem
+            key={action}
+            testID="sidebar-import-codex"
+            leading={importLeading}
+            onSelect={onImportCodex}
+          >
+            {t("importSession.bulk.title")}
           </DropdownMenuItem>
         );
       case "usage":
