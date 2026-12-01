@@ -1067,7 +1067,7 @@ function buildStagedProviderSwitchDraft(input: {
       targetModel,
       preferred?.thinkingByModel,
     ),
-    modeId: resolveDraftModeId(preferred?.mode, nextEntry),
+    modeId: resolveDraftModeId(nextProvider === "codex" ? undefined : preferred?.mode, nextEntry),
     providerOptions: preferred?.options ? { ...preferred.options } : {},
   };
 }

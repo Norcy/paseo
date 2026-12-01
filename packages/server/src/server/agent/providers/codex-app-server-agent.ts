@@ -50,7 +50,6 @@ import {
   type ListImportableSessionsOptions,
   type ProviderCatalog,
   type ProviderRefreshContext,
-  type ResolveAgentDefaultModeInput,
   type ConversationRewindCut,
   type ConversationRewindResult,
   RewindNotAppliedError,
@@ -306,13 +305,12 @@ const CODEX_MODES: AgentMode[] = [
   {
     id: "auto",
     label: "Default Permissions",
-    description: "Edit files and run commands with Codex's default approval flow.",
+    description: "Use the agent's default permissions on the connected host.",
   },
   {
     id: "auto-review",
     label: "Auto-review",
-    description:
-      "Same workspace-write permissions as Default, but eligible `on-request` approvals are routed through the auto-reviewer subagent.",
+    description: "Allow workspace writes and route eligible approvals to the automatic reviewer.",
   },
   {
     id: "full-access",
@@ -385,11 +383,6 @@ const MODE_PRESETS: Record<string, CodexModePreset> = {
     sandbox: "read-only",
     approvalsReviewer: "user",
   },
-  auto: {
-    approvalPolicy: "on-request",
-    sandbox: "workspace-write",
-    approvalsReviewer: "user",
-  },
   "auto-review": {
     approvalPolicy: "on-request",
     sandbox: "workspace-write",
@@ -402,25 +395,9 @@ const MODE_PRESETS: Record<string, CodexModePreset> = {
   },
 };
 
-function isAutoReviewReviewer(value: string | undefined): boolean {
-  return value === "auto_review" || value === "guardian_subagent";
-}
-
-function shouldPromoteThreadResponseToAutoReview(params: {
-  approvalsReviewer: string | undefined;
-  approvalPolicy: string;
-  sandbox: string;
-}): boolean {
-  return (
-    isAutoReviewReviewer(params.approvalsReviewer) &&
-    params.approvalPolicy === "on-request" &&
-    params.sandbox === "workspace-write"
-  );
-}
-
 function validateCodexMode(modeId: string): void {
-  if (!(modeId in MODE_PRESETS)) {
-    const validModes = Object.keys(MODE_PRESETS).join(", ");
+  if (modeId !== DEFAULT_CODEX_MODE_ID && !Object.hasOwn(MODE_PRESETS, modeId)) {
+    const validModes = [DEFAULT_CODEX_MODE_ID, ...Object.keys(MODE_PRESETS)].join(", ");
     throw new Error(`Invalid Codex mode "${modeId}". Valid modes are: ${validModes}`);
   }
 }
@@ -3842,7 +3819,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   private readonly asyncQuestions: CodexAsyncQuestions;
   private readonly codexHome: string;
   private currentMode: string;
-  private hasWorkflowModeOverride: boolean;
+  private threadPermissionMode = DEFAULT_CODEX_MODE_ID;
   private providerOptions: CodexProviderOptions;
   private resolvedWorkspaceWrite: NonNullable<
     CodexProviderOptions["sandbox_workspace_write"]
@@ -4014,7 +3991,6 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (config.modeId !== undefined) {
       validateCodexMode(config.modeId);
     }
-    this.hasWorkflowModeOverride = config.modeId !== undefined;
     this.currentMode = config.modeId ?? DEFAULT_CODEX_MODE_ID;
     this.providerOptions =
       validateProviderOptions("codex", CodexProviderOptionsSchema, config.providerOptions) ?? {};
@@ -4728,6 +4704,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         }
         const response = await this.client.request("thread/resume", params);
         this.rememberResolvedSandboxPolicy(response);
+        this.threadPermissionMode = DEFAULT_CODEX_MODE_ID;
         this.rememberRestoredCollaborationMode(response);
         this.applyImportedThreadSettings(response);
       }
@@ -4857,6 +4834,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     options?: AgentRunOptions,
   ): Promise<{
     params: Record<string, unknown>;
+    modeId: string;
     thinkingOptionId?: string;
     approvalPolicy?: string;
     sandboxPolicyType?: string;
@@ -4865,12 +4843,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     hasCodexConfig: boolean;
   }> {
     const input = await this.buildUserInput(prompt);
-    const preset = MODE_PRESETS[this.currentMode] ?? MODE_PRESETS[DEFAULT_CODEX_MODE_ID];
+    const modeId = this.currentMode;
     const params: Record<string, unknown> = {
       threadId: this.currentThreadId,
       input,
     };
-    const { approvalPolicy, sandboxPolicyType } = this.applyTurnWorkflowPolicy(params, preset);
+    const { approvalPolicy, sandboxPolicyType } = await this.applyTurnWorkflowPolicy(
+      params,
+      modeId,
+    );
 
     if (this.config.model) {
       params.model = this.config.model;
@@ -4900,6 +4881,7 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     return {
       params,
+      modeId,
       thinkingOptionId,
       approvalPolicy,
       sandboxPolicyType,
@@ -4909,14 +4891,16 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
   }
 
-  private applyTurnWorkflowPolicy(
+  private async applyTurnWorkflowPolicy(
     params: Record<string, unknown>,
-    preset: CodexModePreset,
-  ): { approvalPolicy?: string; sandboxPolicyType?: string } {
-    const approvalPolicy = this.hasWorkflowModeOverride ? preset.approvalPolicy : undefined;
-    const sandboxPolicyType =
-      this.providerOptions.sandbox_mode ??
-      (this.hasWorkflowModeOverride ? preset.sandbox : undefined);
+    modeId: string,
+  ): Promise<{ approvalPolicy?: string; sandboxPolicyType?: string }> {
+    const preset = MODE_PRESETS[modeId];
+    if (modeId === DEFAULT_CODEX_MODE_ID && this.threadPermissionMode !== modeId) {
+      return this.restoreTurnDefaultPermissions(params);
+    }
+    const approvalPolicy = preset?.approvalPolicy;
+    const sandboxPolicyType = this.providerOptions.sandbox_mode ?? preset?.sandbox;
     if (approvalPolicy && this.providerOptions.approval_policy === undefined) {
       params.approvalPolicy = approvalPolicy;
     }
@@ -4931,10 +4915,54 @@ export class CodexAppServerAgentSession implements AgentSession {
           ? this.resolvedSandboxPolicy
           : toSandboxPolicy(sandboxPolicyType, workspaceWrite);
     }
-    if (this.hasWorkflowModeOverride) {
+    if (preset) {
       params.approvalsReviewer = preset.approvalsReviewer;
     }
     return { approvalPolicy, sandboxPolicyType };
+  }
+
+  private async restoreTurnDefaultPermissions(
+    params: Record<string, unknown>,
+  ): Promise<{ approvalPolicy?: string; sandboxPolicyType?: string }> {
+    // Codex 会沿用上个回合的权限。切回默认时向临时会话查询主机配置，
+    // 再用权限配置名恢复当前会话，避免把自定义配置压缩成旧版沙箱字段。
+    const client = this.client;
+    if (!client) {
+      throw new Error("Codex client not initialized");
+    }
+    const response = toObjectRecord(
+      await client.request("thread/start", {
+        model: this.config.model,
+        cwd: this.config.cwd ?? null,
+        config: this.buildCodexInnerConfig(),
+        ephemeral: true,
+      }),
+    );
+    const threadId = toObjectRecord(response?.thread)?.id;
+    const sandbox = toObjectRecord(response?.sandbox);
+    const permissions = toObjectRecord(response?.activePermissionProfile)?.id;
+    if (
+      typeof threadId !== "string" ||
+      response?.approvalPolicy == null ||
+      (typeof permissions !== "string" && !sandbox)
+    ) {
+      throw new Error("Codex app-server did not return default permissions");
+    }
+    await client.request("thread/unsubscribe", { threadId });
+    params.approvalPolicy = response.approvalPolicy;
+    if (response.approvalsReviewer != null) {
+      params.approvalsReviewer = response.approvalsReviewer;
+    }
+    if (typeof permissions === "string") {
+      params.permissions = permissions;
+    } else {
+      params.sandboxPolicy = sandbox;
+    }
+    return {
+      approvalPolicy:
+        typeof response.approvalPolicy === "string" ? response.approvalPolicy : undefined,
+      sandboxPolicyType: typeof sandbox?.type === "string" ? sandbox.type : undefined,
+    };
   }
 
   private logTurnStartSummary({
@@ -5104,6 +5132,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         TURN_START_TIMEOUT_MS,
       );
       this.recordAcceptedTurnResponse(turnId, turnStartResponse);
+      this.threadPermissionMode = turnStart.modeId;
       return { turnId };
     } catch (error) {
       this.pendingForegroundTurnIdentification?.resolve(null);
@@ -5371,7 +5400,6 @@ export class CodexAppServerAgentSession implements AgentSession {
   async setMode(modeId: string): Promise<void | AgentProviderNotice> {
     validateCodexMode(modeId);
     this.currentMode = modeId;
-    this.hasWorkflowModeOverride = true;
     this.config.modeId = modeId;
     this.cachedRuntimeInfo = null;
     if (this.activeForegroundTurnId) {
@@ -6501,8 +6529,11 @@ export class CodexAppServerAgentSession implements AgentSession {
 
     const model = await this.applyDefaultModelAndThinking();
 
-    const { params, approvalPolicy, sandbox } = this.buildThreadStartRequest(model);
-    const rawResponse = await this.client.request("thread/start", params);
+    const modeId = this.currentMode;
+    const rawResponse = await this.client.request(
+      "thread/start",
+      this.buildThreadStartRequest(model, modeId),
+    );
     this.rememberResolvedSandboxPolicy(rawResponse);
     const response = toObjectRecord(rawResponse);
     const threadRecord = toObjectRecord(response?.thread);
@@ -6510,30 +6541,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (!threadId) {
       throw new Error("Codex app-server did not return thread id");
     }
-    const responseApprovalsReviewer =
-      typeof response?.approvalsReviewer === "string" ? response.approvalsReviewer : undefined;
-    if (
-      shouldPromoteThreadResponseToAutoReview({
-        approvalsReviewer: responseApprovalsReviewer,
-        approvalPolicy: approvalPolicy ?? String(this.providerOptions.approval_policy ?? ""),
-        sandbox: sandbox ?? this.providerOptions.sandbox_mode ?? "",
-      })
-    ) {
-      this.currentMode = "auto-review";
-      this.cachedRuntimeInfo = null;
-    }
+    this.threadPermissionMode = modeId;
     this.currentThreadId = threadId;
     this.instructionSnapshot.recordNewThread(threadId);
   }
 
-  private buildThreadStartRequest(model: string): {
-    params: Record<string, unknown>;
-    approvalPolicy?: string;
-    sandbox?: string;
-  } {
-    const preset = MODE_PRESETS[this.currentMode] ?? MODE_PRESETS[DEFAULT_CODEX_MODE_ID];
-    const approvalPolicy = this.hasWorkflowModeOverride ? preset.approvalPolicy : undefined;
-    const sandbox = this.hasWorkflowModeOverride ? preset.sandbox : undefined;
+  private buildThreadStartRequest(model: string, modeId: string): Record<string, unknown> {
+    const preset = MODE_PRESETS[modeId];
+    const approvalPolicy = preset?.approvalPolicy;
+    const sandbox = preset?.sandbox;
     const innerConfig = this.buildCodexInnerConfig();
     const developerInstructions = this.threadDeveloperInstructions();
     const params: Record<string, unknown> = {
@@ -6547,10 +6563,10 @@ export class CodexAppServerAgentSession implements AgentSession {
       ...(innerConfig ? { config: innerConfig } : {}),
       ...(this.ephemeral ? { ephemeral: true } : {}),
     };
-    if (this.hasWorkflowModeOverride) {
+    if (preset) {
       params.approvalsReviewer = preset.approvalsReviewer;
     }
-    return { params, approvalPolicy, sandbox };
+    return params;
   }
 
   private buildCodexInnerConfig(): Record<string, unknown> | null {
@@ -9124,17 +9140,15 @@ export class CodexAppServerAgentClient implements AgentClient {
     ]);
     return {
       models,
-      defaultModeId: autoReviewEnabled ? "auto-review" : DEFAULT_CODEX_MODE_ID,
+      defaultModeId: DEFAULT_CODEX_MODE_ID,
       modes: autoReviewEnabled
         ? CODEX_MODES
         : CODEX_MODES.filter((mode) => mode.id !== "auto-review"),
     };
   }
 
-  async resolveDefaultModeId(input: ResolveAgentDefaultModeInput): Promise<string> {
-    return (await this.resolveAutoReviewEnabled(input.signal))
-      ? "auto-review"
-      : DEFAULT_CODEX_MODE_ID;
+  async resolveDefaultModeId(): Promise<string> {
+    return DEFAULT_CODEX_MODE_ID;
   }
 
   private async fetchModelsFromAppServer(
