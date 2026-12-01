@@ -76,6 +76,7 @@ vi.mock("lucide-react-native", () => {
   };
   return {
     ChevronDown: icon("ChevronDown"),
+    ChevronUp: icon("ChevronUp"),
     Inbox: icon("Inbox"),
     Layers: icon("Layers"),
     RotateCw: icon("RotateCw"),
@@ -144,6 +145,7 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
     visible,
     header,
     children,
+    footer,
     testID,
   }: {
     visible: boolean;
@@ -154,6 +156,7 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
       search?: { onChange: (value: string) => void; placeholder?: string; testID?: string };
     };
     children: ReactNode;
+    footer?: ReactNode;
     testID?: string;
   }) =>
     visible ? (
@@ -163,6 +166,7 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
         {header?.actions}
         {header?.search ? <SheetSearchInput search={header.search} /> : null}
         {children}
+        {footer}
       </section>
     ) : null,
   SheetHeaderIconButton: ({
@@ -1401,7 +1405,9 @@ describe("one-click Codex import", () => {
     bulkRuntime.client.startCodexImport.mockResolvedValue(completed);
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
     await screen.findByText("Import finished");
-    expect(screen.getByText("Imported 2 · Skipped 1 · Failed 0")).not.toBeNull();
+    expect(screen.getByText("Imported").parentElement?.textContent).toBe("2Imported");
+    expect(screen.getByText("Skipped").parentElement?.textContent).toBe("1Skipped");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("polls a running host task until completion", async () => {
@@ -1428,8 +1434,36 @@ describe("one-click Codex import", () => {
       .mockResolvedValue(completed);
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
     await screen.findByText("Codex unavailable");
-    fireEvent.click(screen.getByRole("button", { name: "Retry remaining chats" }));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await screen.findByText("Import finished");
+  });
+
+  it("shows failure details on demand and translates the Codex writer error", async () => {
+    mockHostFeatures.current.codexBulkImport = true;
+    bulkRuntime.connected = true;
+    bulkRuntime.client.startCodexImport.mockResolvedValue({
+      ...completed,
+      imported: 1,
+      failures: [
+        {
+          sessionId: "managed-by-codex",
+          title: "A chat open in Codex",
+          error: "Failed to resume Codex thread: thread already has an active writer",
+        },
+      ],
+    });
+    render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
+
+    await screen.findByText("Some chats weren’t imported");
+    expect(screen.queryByText("A chat open in Codex")).toBeNull();
+    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show failure reasons" }));
+    expect(screen.getByText("A chat open in Codex")).not.toBeNull();
+    expect(
+      screen.getByText("This chat is open in Codex. Close it there and retry."),
+    ).not.toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Hide failure reasons" }));
+    expect(screen.queryByText("A chat open in Codex")).toBeNull();
   });
 
   it("requires a host update before starting a bulk import", async () => {
