@@ -1,6 +1,7 @@
 import type { Theme } from "@/styles/theme";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
+import { ChevronDown, ChevronUp } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { CodexImportJob } from "@getpaseo/protocol/messages";
@@ -12,7 +13,10 @@ import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-const spinnerColor = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const spinnerColor = (theme: Theme) => {
+  return { color: theme.colors.foregroundMuted };
+};
+const SUMMARY_SNAP_POINTS = ["43%", "72%"];
 
 export function CodexImportSheet({ serverId, onClose }: { serverId: string; onClose: () => void }) {
   const { t } = useTranslation();
@@ -74,25 +78,46 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
     };
   }, [client, connected, job?.status, starting, t]);
 
-  const header = useMemo(() => ({ title: t("importSession.bulk.title") }), [t]);
-  const retry = useCallback(() => {
-    void start();
-  }, [start]);
+  const header = useMemo(() => {
+    return { title: t("importSession.bulk.title") };
+  }, [t]);
+  const failed = error ?? job?.error;
+  const canRetry =
+    connected &&
+    supported &&
+    !starting &&
+    Boolean(failed || (job?.status === "completed" && job.failures.length));
+  const footer = useMemo(() => {
+    if (!canRetry) {
+      return null;
+    }
+    return (
+      <Button onPress={start} variant="default">
+        {t("importSession.bulk.retry")}
+      </Button>
+    );
+  }, [canRetry, start, t]);
+
   return (
-    <AdaptiveModalSheet visible onClose={onClose} header={header} testID="codex-import-sheet">
-      <View style={styles.content}>
-        <Text style={styles.hint}>{t("importSession.bulk.description")}</Text>
-        {!connected ? (
-          <Alert variant="error" description={t("workspace.terminal.hostDisconnected")} />
-        ) : null}
-        {connected && !supported ? (
-          <Alert variant="info" description={t("importSession.status.updateHost")} />
-        ) : null}
-        {connected && supported ? (
-          <CodexImportProgress job={job} error={error} starting={starting} onRetry={retry} />
-        ) : null}
-        <Text style={styles.hint}>{t("importSession.bulk.background")}</Text>
-      </View>
+    <AdaptiveModalSheet
+      visible
+      onClose={onClose}
+      header={header}
+      footer={footer}
+      footerContainerStyle={styles.footer}
+      snapPoints={SUMMARY_SNAP_POINTS}
+      contentStyle={styles.content}
+      testID="codex-import-sheet"
+    >
+      {!connected ? (
+        <Alert variant="error" description={t("workspace.terminal.hostDisconnected")} />
+      ) : null}
+      {connected && !supported ? (
+        <Alert variant="info" description={t("importSession.status.updateHost")} />
+      ) : null}
+      {connected && supported ? (
+        <CodexImportProgress job={starting ? null : job} error={starting ? null : failed} />
+      ) : null}
     </AdaptiveModalSheet>
   );
 }
@@ -100,88 +125,150 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
 function CodexImportProgress({
   job,
   error,
-  starting,
-  onRetry,
 }: {
   job: CodexImportJob | null;
-  error: string | null;
-  starting: boolean;
-  onRetry: () => void;
+  error?: string | null;
 }) {
   const { t } = useTranslation();
-  const running = starting || !job || job.status === "running";
-  const failed = error || job?.error;
+  if (error) {
+    return <Alert variant="error" description={error} />;
+  }
+  if (job?.status === "completed") {
+    return <CodexImportSummary job={job} />;
+  }
+  const total = job?.total ?? 0;
+  const done = job ? job.imported + job.skipped + job.failures.length : 0;
+
   return (
     <>
-      {running && !failed ? (
-        <View style={styles.progress}>
-          <ThemedLoadingSpinner size="small" uniProps={spinnerColor} />
-          <Text style={styles.text}>
-            {job?.total
-              ? t("importSession.bulk.progress", {
-                  done: job.imported + job.skipped + job.failures.length,
-                  total: job.total,
-                })
-              : t("importSession.bulk.scanning")}
-          </Text>
+      <View style={styles.progressRow}>
+        <ThemedLoadingSpinner size="small" uniProps={spinnerColor} />
+        <Text style={styles.status}>
+          {total > 0
+            ? t("importSession.bulk.progress", { done, total })
+            : t("importSession.bulk.scanning")}
+        </Text>
+      </View>
+      {total > 0 ? (
+        <View style={styles.progressTrack}>
+          <View style={[styles.progressFill, { width: `${(done / total) * 100}%` }]} />
         </View>
       ) : null}
-      {job ? <CodexImportSummary job={job} running={running} failed={Boolean(failed)} /> : null}
-      {failed ? <Alert variant="error" description={failed} /> : null}
-      {failed || (!running && job?.failures.length) ? (
-        <Button disabled={starting} onPress={onRetry}>
-          {t("importSession.bulk.retry")}
-        </Button>
-      ) : null}
+      <Text style={styles.hint}>{t("importSession.bulk.background")}</Text>
     </>
   );
 }
 
-function CodexImportSummary({
-  job,
-  running,
-  failed,
-}: {
-  job: CodexImportJob;
-  running: boolean;
-  failed: boolean;
-}) {
+function CodexImportSummary({ job }: { job: CodexImportJob }) {
   const { t } = useTranslation();
+  const [showFailures, setShowFailures] = useState(false);
+  const toggleFailures = useCallback(() => {
+    setShowFailures((visible) => {
+      return !visible;
+    });
+  }, []);
+  const { failures } = job;
+
   return (
     <>
-      <Text style={styles.text}>
-        {t("importSession.bulk.result", {
-          imported: job.imported,
-          skipped: job.skipped,
-          failed: job.failures.length,
-        })}
+      <Text style={styles.status}>
+        {failures.length > 0
+          ? t("importSession.bulk.incomplete")
+          : t("importSession.bulk.completed")}
       </Text>
-      {job.currentTitle ? (
-        <Text style={styles.hint} numberOfLines={2}>
-          {job.currentTitle}
-        </Text>
+      <View style={styles.summary}>
+        {[
+          { label: t("importSession.bulk.imported"), count: job.imported },
+          { label: t("importSession.bulk.skipped"), count: job.skipped },
+          { label: t("importSession.bulk.failed"), count: failures.length },
+        ].map(({ label, count }) => {
+          return (
+            <View key={label} style={styles.stat}>
+              <Text style={styles.count}>{count}</Text>
+              <Text style={styles.hint}>{label}</Text>
+            </View>
+          );
+        })}
+      </View>
+      {failures.length > 0 ? (
+        <Button
+          style={styles.detailsButton}
+          variant="ghost"
+          leftIcon={showFailures ? ChevronUp : ChevronDown}
+          onPress={toggleFailures}
+        >
+          {showFailures ? t("importSession.bulk.hideDetails") : t("importSession.bulk.showDetails")}
+        </Button>
       ) : null}
-      {!running && !failed ? (
-        <Alert
-          variant={job.failures.length ? "warning" : "success"}
-          description={t("importSession.bulk.completed")}
-        />
+      {showFailures ? (
+        <View style={styles.details}>
+          {failures.map((failure, index) => {
+            let reason = failure.error;
+            if (reason.includes("already has an active writer")) {
+              reason = t("importSession.bulk.activeWriter");
+            } else if (reason.startsWith("ENOENT:") || reason.startsWith("Not a directory:")) {
+              reason = t("importSession.bulk.directoryUnavailable");
+            }
+            return (
+              <View
+                key={failure.sessionId}
+                style={[styles.failure, index > 0 && styles.failureDivider]}
+              >
+                <Text style={styles.failureTitle} numberOfLines={2}>
+                  {failure.title}
+                </Text>
+                <Text style={styles.hint}>{reason}</Text>
+              </View>
+            );
+          })}
+        </View>
       ) : null}
-      {job.failures.map((failure) => (
-        <Alert
-          key={failure.sessionId}
-          variant="error"
-          title={failure.title}
-          description={failure.error}
-        />
-      ))}
     </>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  content: { gap: theme.spacing[3], padding: theme.spacing[4] },
-  progress: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  text: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  content: { gap: theme.spacing[3] },
+  footer: { justifyContent: "flex-end" },
+  progressRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  progressTrack: {
+    height: theme.spacing[1],
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface3,
+    overflow: "hidden",
+  },
+  progressFill: {
+    height: "100%",
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.accent,
+  },
+  status: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  summary: {
+    flexDirection: "row",
+    gap: theme.spacing[3],
+    backgroundColor: theme.colors.surface1,
+    borderRadius: theme.borderRadius.xl,
+    padding: theme.spacing[4],
+  },
+  stat: { flex: 1, gap: theme.spacing[1] },
+  count: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize["2xl"],
+    fontWeight: theme.fontWeight.semibold,
+    fontVariant: ["tabular-nums"],
+  },
   hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  detailsButton: { alignSelf: "flex-start", marginLeft: -theme.spacing[2] },
+  details: { gap: theme.spacing[3] },
+  failure: { gap: theme.spacing[1] },
+  failureDivider: {
+    paddingTop: theme.spacing[3],
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: theme.colors.border,
+  },
+  failureTitle: { color: theme.colors.foreground, fontSize: theme.fontSize.base },
 }));
