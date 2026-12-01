@@ -384,6 +384,7 @@ export interface ViewedTimelineSyncPorts {
    * of an archived agent leaves the opened chats, so showing it again reads it afresh.
    */
   isArchived(agentId: string): boolean;
+  shouldCheckArchiveOnReopen?(agentId: string): boolean;
   replaceDemandedAgentIds(agentIds: string[]): void;
   /** Whether the daemon answers with each cursor's freshness in the subscribe response. */
   canCheckFreshness(): boolean;
@@ -467,6 +468,7 @@ export type ViewedTimelineOwnerPorts = Omit<
   ViewedTimelineSyncPorts,
   | "prepare"
   | "isArchived"
+  | "shouldCheckArchiveOnReopen"
   | "replaceDemandedAgentIds"
   | "onCatchUpEnded"
   | "onCatchUpOwed"
@@ -540,6 +542,12 @@ export function createViewedTimelineOwner(input: {
   const sync = createViewedTimelineSync({
     ...input.ports,
     isArchived,
+    shouldCheckArchiveOnReopen: (agentId) => {
+      return (
+        useSessionStore.getState().sessions[input.serverId]?.agents.get(agentId)?.provider ===
+        "codex"
+      );
+    },
     fetchLatestTail: async (agentId) => {
       forcedTailReplacements.add(agentId);
       try {
@@ -1294,7 +1302,19 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       publishVisibleMembership();
       if (active) {
         for (const agentId of normalized) {
-          if (!previouslyVisible.has(agentId)) retryFailedCatchUp(agentId);
+          if (previouslyVisible.has(agentId)) {
+            continue;
+          }
+          if (
+            catchUps.get(agentId)?.status === "complete" &&
+            ports.shouldCheckArchiveOnReopen?.(agentId)
+          ) {
+            // 已打开的标签页继续订阅，但切回时仍要让主机检查 Codex 是否已归档。
+            markCatchUpOwed(agentId);
+            startCatchUp(agentId, { supersede: true });
+          } else {
+            retryFailedCatchUp(agentId);
+          }
         }
       }
       startAcknowledgedCatchUps();

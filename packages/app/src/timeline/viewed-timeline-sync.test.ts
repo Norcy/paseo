@@ -194,6 +194,7 @@ class TimelineWorld {
   readonly appliedCurrent: string[] = [];
   readonly releasedMemberships: string[][] = [];
   readonly cursors = new Map<string, { epoch: string; endSeq: number }>();
+  readonly agentsWithArchiveCheck = new Set<string>();
   readonly cacheRequests: string[] = [];
   readonly forcedTimelineTailReplacements = new Set<string>();
   readonly reportedCurrent: TimelineCurrentReport[] = [];
@@ -209,6 +210,9 @@ class TimelineWorld {
     onCatchUpOwed: () => undefined,
     onCatchUpSettled: () => undefined,
     isArchived: () => false,
+    shouldCheckArchiveOnReopen: (agentId) => {
+      return this.agentsWithArchiveCheck.has(agentId);
+    },
     prepare: async (agentId) => {
       this.cacheRequests.push(agentId);
       this.cacheRequestWaiters.shift()?.(agentId);
@@ -1395,6 +1399,32 @@ test("returning to an open hidden agent stays live after inactivity", async () =
   world.show("workspace", ["agent-a"]);
 
   world.expectNoPendingMembership();
+  world.expectNoPendingFetch();
+});
+
+test("returning to an open hidden agent verifies it without resubscribing", async () => {
+  const world = new TimelineWorld();
+  world.agentsWithArchiveCheck.add("agent-a");
+  world.sync.setConnected(true);
+  world.show("workspace", ["agent-a"]);
+  const initialMembership = await world.nextMembership();
+  initialMembership.succeed();
+  const agentACatchUp = await world.nextFetch("agent-a");
+  agentACatchUp.respond({ hasNewer: false });
+
+  world.show("workspace", ["agent-b"]);
+  const expandedMembership = await world.nextMembership();
+  expandedMembership.succeed();
+  const agentBCatchUp = await world.nextFetch("agent-b");
+  agentBCatchUp.respond({ hasNewer: false });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-b")).toBe("ready"));
+
+  world.show("workspace", ["agent-a"]);
+
+  world.expectNoPendingMembership();
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("pending");
+  (await world.nextFetch("agent-a")).respond({ hasNewer: false });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
   world.expectNoPendingFetch();
 });
 

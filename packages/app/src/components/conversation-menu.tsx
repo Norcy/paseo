@@ -4,11 +4,7 @@ import { Archive, Pencil } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { DensityIcon } from "@/components/ui/density-icon";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-} from "@/components/ui/dropdown-menu";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { useToast } from "@/contexts/toast-context";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
 import { useSessionStore, type Agent } from "@/stores/session-store";
@@ -17,13 +13,7 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 const archiveIcon = <DensityIcon icon={Archive} size="xs" color="foregroundMuted" />;
 const renameIcon = <DensityIcon icon={Pencil} size="xs" color="foregroundMuted" />;
 
-export function ConversationMenu({
-  agent,
-  children,
-}: {
-  agent?: Agent;
-  children: ReactNode;
-}) {
+export function ConversationMenu({ agent, children }: { agent?: Agent; children: ReactNode }) {
   const { t } = useTranslation();
   const toast = useToast();
   const [renaming, setRenaming] = useState(false);
