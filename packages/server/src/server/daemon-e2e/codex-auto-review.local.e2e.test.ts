@@ -198,7 +198,8 @@ function writeMockCodexConfig(codexHome: string, serverUrl: string): void {
     `
 model = "mock-model"
 model_provider = "mock_provider"
-approval_policy = "never"
+approval_policy = "on-request"
+approvals_reviewer = "user"
 sandbox_mode = "read-only"
 
 [features]
@@ -365,7 +366,7 @@ describe.skipIf(!canRun)("daemon E2E (real codex) - Auto-review mode", () => {
     });
   }, 90_000);
 
-  test("Default Permissions surfaces the same approval as a client permission request", async () => {
+  test("Default Permissions follows the host config and routes approvals to the client", async () => {
     const result = await runScenario("auto");
     const methods = result.rawCodexEvents.map((event) => event.method);
 
