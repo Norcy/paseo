@@ -17,6 +17,7 @@ const spinnerColor = (theme: Theme) => {
   return { color: theme.colors.foregroundMuted };
 };
 const SUMMARY_SNAP_POINTS = ["43%", "72%"];
+const DETAILS_SNAP_POINTS = ["70%", "90%"];
 
 export function CodexImportSheet({ serverId, onClose }: { serverId: string; onClose: () => void }) {
   const { t } = useTranslation();
@@ -27,6 +28,7 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
   const [job, setJob] = useState<CodexImportJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  const [showFailures, setShowFailures] = useState(false);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -38,6 +40,7 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
   const start = useCallback(async () => {
     if (!client) return;
     setStarting(true);
+    setShowFailures(false);
     setError(null);
     try {
       const next = await client.startCodexImport();
@@ -81,6 +84,11 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
   const header = useMemo(() => {
     return { title: t("importSession.bulk.title") };
   }, [t]);
+  const toggleFailures = useCallback(() => {
+    setShowFailures((visible) => {
+      return !visible;
+    });
+  }, []);
   const failed = error ?? job?.error;
   const canRetry =
     connected &&
@@ -105,7 +113,7 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
       header={header}
       footer={footer}
       footerContainerStyle={styles.footer}
-      snapPoints={SUMMARY_SNAP_POINTS}
+      snapPoints={showFailures ? DETAILS_SNAP_POINTS : SUMMARY_SNAP_POINTS}
       contentStyle={styles.content}
       testID="codex-import-sheet"
     >
@@ -116,7 +124,12 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
         <Alert variant="info" description={t("importSession.status.updateHost")} />
       ) : null}
       {connected && supported ? (
-        <CodexImportProgress job={starting ? null : job} error={starting ? null : failed} />
+        <CodexImportProgress
+          job={starting ? null : job}
+          error={starting ? null : failed}
+          showFailures={showFailures}
+          onToggleFailures={toggleFailures}
+        />
       ) : null}
     </AdaptiveModalSheet>
   );
@@ -125,16 +138,26 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
 function CodexImportProgress({
   job,
   error,
+  showFailures,
+  onToggleFailures,
 }: {
   job: CodexImportJob | null;
   error?: string | null;
+  showFailures: boolean;
+  onToggleFailures: () => void;
 }) {
   const { t } = useTranslation();
   if (error) {
     return <Alert variant="error" description={error} />;
   }
   if (job?.status === "completed") {
-    return <CodexImportSummary job={job} />;
+    return (
+      <CodexImportSummary
+        job={job}
+        showFailures={showFailures}
+        onToggleFailures={onToggleFailures}
+      />
+    );
   }
   const total = job?.total ?? 0;
   const done = job ? job.imported + job.skipped + job.failures.length : 0;
@@ -159,14 +182,16 @@ function CodexImportProgress({
   );
 }
 
-function CodexImportSummary({ job }: { job: CodexImportJob }) {
+function CodexImportSummary({
+  job,
+  showFailures,
+  onToggleFailures,
+}: {
+  job: CodexImportJob;
+  showFailures: boolean;
+  onToggleFailures: () => void;
+}) {
   const { t } = useTranslation();
-  const [showFailures, setShowFailures] = useState(false);
-  const toggleFailures = useCallback(() => {
-    setShowFailures((visible) => {
-      return !visible;
-    });
-  }, []);
   const { failures } = job;
 
   return (
@@ -195,7 +220,7 @@ function CodexImportSummary({ job }: { job: CodexImportJob }) {
           style={styles.detailsButton}
           variant="ghost"
           leftIcon={showFailures ? ChevronUp : ChevronDown}
-          onPress={toggleFailures}
+          onPress={onToggleFailures}
         >
           {showFailures ? t("importSession.bulk.hideDetails") : t("importSession.bulk.showDetails")}
         </Button>
