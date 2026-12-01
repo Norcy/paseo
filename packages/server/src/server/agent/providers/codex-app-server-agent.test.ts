@@ -1160,7 +1160,7 @@ describe("Codex app-server provider", () => {
     });
   });
 
-  test("Default Permissions pins the user as approvals reviewer on thread/start", async () => {
+  test("Default Permissions inherits Codex permissions on thread/start and turn/start", async () => {
     const requests: Array<{ method: string; params: unknown }> = [];
     const session = createSession(
       { modeId: "auto", thinkingOptionId: "medium" },
@@ -1184,20 +1184,30 @@ describe("Codex app-server provider", () => {
     await session.startTurn("trigger thread creation");
 
     const startCall = requests.find((req) => req.method === "thread/start");
-    expect(startCall?.params).toMatchObject({
-      approvalPolicy: "on-request",
-      sandbox: "workspace-write",
-      approvalsReviewer: "user",
-    });
+    const turnCall = requests.find((req) => req.method === "turn/start");
+    expect(startCall?.params).not.toHaveProperty("approvalPolicy");
+    expect(startCall?.params).not.toHaveProperty("sandbox");
+    expect(startCall?.params).not.toHaveProperty("approvalsReviewer");
+    expect(turnCall?.params).not.toHaveProperty("approvalPolicy");
+    expect(turnCall?.params).not.toHaveProperty("sandboxPolicy");
+    expect(turnCall?.params).not.toHaveProperty("approvalsReviewer");
   });
 
-  test("switching from auto-review back to Default returns approvals to the user", async () => {
-    const session = createSession({ modeId: "auto-review" }, { autoReviewEnabled: true });
-    const request = vi.fn(async (method: string) => {
+  test("switching from full access back to Default restores the host profile on the next turn", async () => {
+    const session = createSession({ modeId: "full-access" });
+    const request = vi.fn(async (method: string, _params: unknown) => {
       if (method === "thread/loaded/list") {
         return { data: ["test-thread"] };
       }
-      if (method === "turn/start") {
+      if (method === "thread/start") {
+        return {
+          thread: { id: "permission-probe" },
+          approvalPolicy: "on-request",
+          approvalsReviewer: "auto_review",
+          activePermissionProfile: { id: "project-git" },
+        };
+      }
+      if (method === "thread/unsubscribe" || method === "turn/start") {
         return {};
       }
       throw new Error(`Unexpected request: ${method}`);
@@ -1205,16 +1215,31 @@ describe("Codex app-server provider", () => {
     session.activeForegroundTurnId = null;
     session.client = createStub<CodexClientLike>({ request });
 
-    await session.setMode("auto");
-    await session.startTurn("needs approval");
+    await session.startTurn("use full access");
+    expect(request.mock.calls.find(([method]) => method === "turn/start")?.[1]).toMatchObject({
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "dangerFullAccess" },
+    });
 
-    const turnStartCall = request.mock.calls.find(([method]) => method === "turn/start");
-    expect(turnStartCall?.[1]).toEqual(
-      expect.objectContaining({
-        approvalPolicy: "on-request",
-        approvalsReviewer: "user",
-      }),
+    session.activeForegroundTurnId = null;
+    await session.setMode("auto");
+    await session.startTurn("use host permissions");
+
+    expect(request).toHaveBeenCalledWith(
+      "thread/start",
+      expect.objectContaining({ ephemeral: true }),
     );
+    expect(request).toHaveBeenCalledWith("thread/unsubscribe", { threadId: "permission-probe" });
+    const turnStart = request.mock.calls.findLast(([method]) => {
+      return method === "turn/start";
+    })?.[1];
+    expect(turnStart).toMatchObject({
+      threadId: "test-thread",
+      approvalPolicy: "on-request",
+      approvalsReviewer: "auto_review",
+      permissions: "project-git",
+    });
+    expect(turnStart).not.toHaveProperty("sandboxPolicy");
   });
 
   test("Read-only pins the user as approvals reviewer on thread/start", async () => {
@@ -1267,7 +1292,7 @@ describe("Codex app-server provider", () => {
   });
 
   test.each(["auto_review", "guardian_subagent"])(
-    "parses %s thread/start response as auto-review mode",
+    "keeps Default mode when Codex itself configures the %s reviewer",
     async (approvalsReviewer) => {
       const session = createSession(
         { modeId: "auto", thinkingOptionId: "medium" },
@@ -1294,7 +1319,7 @@ describe("Codex app-server provider", () => {
 
       await session.startTurn("trigger thread creation");
 
-      await expect(session.getCurrentMode()).resolves.toBe("auto-review");
+      await expect(session.getCurrentMode()).resolves.toBe("auto");
     },
   );
 
@@ -1396,7 +1421,7 @@ describe("Codex app-server provider", () => {
       }),
     });
     const session = new CodexAppServerAgentSession(
-      createConfig({ modeId: "auto" }),
+      createConfig({ modeId: "auto-review" }),
       null,
       createTestLogger(),
       async () => appServer.child,

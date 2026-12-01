@@ -146,7 +146,7 @@ async function persistProviderPreferences(input: {
       provider,
       updates: {
         model: modelId || undefined,
-        mode: formState.modeId || undefined,
+        mode: provider === "codex" ? undefined : formState.modeId || undefined,
         ...(modelId && formState.thinkingOptionId
           ? { thinkingByModel: { [modelId]: formState.thinkingOptionId } }
           : {}),
@@ -390,7 +390,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions): UseAgentFo
     (modeId: string) => {
       dispatch({ type: "SET_MODE_FROM_USER", modeId });
       const { provider } = formStore.getState().form;
-      if (provider) {
+      if (provider && provider !== "codex") {
         void updateCurrentPreferences((current) =>
           mergeSelectedComposerPreferences({
             preferences: current,

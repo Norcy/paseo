@@ -603,7 +603,7 @@ describe("resolveFormState", () => {
     expect(resolved.thinkingOptionId).toBe("xhigh");
   });
 
-  it("preserves the saved mode while provider modes are absent from a loading snapshot", () => {
+  it("uses default Codex permissions even while its catalog is loading", () => {
     const loadingEntries: ProviderSnapshotEntry[] = [
       {
         provider: "codex",
@@ -635,16 +635,13 @@ describe("resolveFormState", () => {
     );
 
     expect(resolved.provider).toBe("codex");
-    expect(resolved.modeId).toBe("full-access");
+    expect(resolved.modeId).toBe("auto");
   });
 
-  it("preserves a saved mode that is not in the current mode list", () => {
+  it("preserves a mode explicitly supplied to the new Codex form", () => {
     const resolved = resolveFormState(
-      undefined,
-      {
-        provider: "codex",
-        providerPreferences: { codex: { mode: "workspace-write", model: "gpt-5.3-codex" } },
-      },
+      { modeId: "full-access" },
+      { provider: "codex" },
       CODEX_MODELS,
       INITIAL_USER_MODIFIED,
       makeState({ provider: "codex" }).form,
@@ -653,7 +650,7 @@ describe("resolveFormState", () => {
     );
 
     expect(resolved.provider).toBe("codex");
-    expect(resolved.modeId).toBe("workspace-write");
+    expect(resolved.modeId).toBe("full-access");
   });
 
   it("falls back when the provider cannot advertise its preferred default mode", () => {

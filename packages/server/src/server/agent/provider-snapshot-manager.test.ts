@@ -535,7 +535,7 @@ describe("ProviderSnapshotManager public surface", () => {
       expect(claude?.status).toBe("loading");
       expect(claude?.label).toBe("Claude");
       expect(claude?.defaultModeId).toBe("auto");
-      expect(codex?.defaultModeId).toBe("auto-review");
+      expect(codex?.defaultModeId).toBe("auto");
     } finally {
       manager.destroy();
     }

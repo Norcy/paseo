@@ -220,7 +220,9 @@ function resolvePreferredModeId(input: {
   if (initialModeId) return initialModeId;
 
   const preferredModeId = normalizeSelectedModeId(input.preferredModeId);
-  if (preferredModeId) return preferredModeId;
+  if (preferredModeId && input.providerDef?.id !== "codex") {
+    return preferredModeId;
+  }
 
   const defaultModeId = input.providerDef?.defaultModeId;
   const modes = input.providerDef?.modes ?? [];
@@ -573,7 +575,10 @@ function applyProfile(state: AgentFormReducerState, action: ApplyProfileAction) 
   const normalizedModelId = resolveCanonicalModelId(action.providerModels, preferredModelId);
   const nextModelId = normalizedModelId || resolveDefaultModelId(action.providerModels);
   const availableModeIds = new Set(action.providerDef?.modes.map((mode) => mode.id) ?? []);
-  const preferredModeId = action.modeId || action.providerPrefs?.mode || "";
+  let preferredModeId = action.modeId;
+  if (!preferredModeId && action.provider !== "codex") {
+    preferredModeId = action.providerPrefs?.mode ?? "";
+  }
   const defaultModeId = action.providerDef?.defaultModeId ?? "";
   let nextModeId = "";
   if (availableModeIds.has(preferredModeId)) {

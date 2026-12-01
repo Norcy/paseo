@@ -83,15 +83,14 @@ const CODEX_MODES: AgentProviderModeDefinition[] = [
   {
     id: "auto",
     label: "Default Permissions",
-    description: "Edit files and run commands with Codex's default approval flow.",
+    description: "Use the agent's default permissions on the connected host.",
     icon: "Shield",
     colorTier: "moderate",
   },
   {
     id: "auto-review",
     label: "Auto-review",
-    description:
-      "Same workspace-write permissions as Default, but eligible `on-request` approvals are routed through the auto-reviewer subagent.",
+    description: "Allow workspace writes and route eligible approvals to the automatic reviewer.",
     icon: "ShieldCheck",
     colorTier: "moderate",
   },
@@ -218,7 +217,7 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
     label: "Codex",
     description: "OpenAI's Codex workspace agent with sandbox controls and optional network access",
     docsUrl: "https://paseo.sh/docs/supported-providers/codex",
-    defaultModeId: "auto-review",
+    defaultModeId: "auto",
     modes: CODEX_MODES,
     voice: {
       enabled: true,
