@@ -5,7 +5,7 @@ import type { Logger } from "pino";
 import { z } from "zod";
 
 import { writeJsonFileAtomic } from "./atomic-file.js";
-import { areEquivalentPaths } from "../utils/path.js";
+import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../utils/path.js";
 import {
   generateProjectId,
   type PersistedProjectKind,
@@ -426,9 +426,19 @@ export class FileBackedProjectRegistry
     await previous;
     try {
       const active = (await this.list())
-        .filter(
-          (project) => !project.archivedAt && areEquivalentPaths(project.rootPath, input.rootPath),
-        )
+        .filter((project) => {
+          if (project.archivedAt) {
+            return false;
+          }
+          if (areEquivalentPaths(project.rootPath, input.rootPath)) {
+            return true;
+          }
+          // 手动添加和导入对话可能使用同一目录的不同大小写。只核实大小写不同的路径，避免把两个真实目录归到同一项目。
+          return (
+            project.rootPath.toLowerCase() === input.rootPath.toLowerCase() &&
+            createRealpathAwarePathMatcher(input.rootPath)(project.rootPath)
+          );
+        })
         .sort(
           (left, right) =>
             Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
