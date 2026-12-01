@@ -664,8 +664,8 @@ test("a current timeline cursor does not hide a Codex archive", async () => {
   try {
     const agent = await ctx.client.createAgent({ provider: "codex", cwd });
     const { agentManager, agentStorage } = ctx.daemon.daemon;
-    const cursor = agentManager.getLoadedTimelineHead(agent.id)!;
-    const options = { cursors: { [agent.id]: cursor } };
+    const { epoch, seq } = (await agentManager.getLoadedTimelineHead(agent.id))!;
+    const options = { cursors: { [agent.id]: { epoch, seq } } };
     const initial = ctx.client.observeTimeline([agent.id], options);
     expect((await initial.ready)?.timelines?.[agent.id]).toBe("current");
     await initial.release();
@@ -682,7 +682,7 @@ test("a current timeline cursor does not hide a Codex archive", async () => {
   }
 });
 
-test("an archive check failure blocks opening and retry checks again before resuming", async () => {
+test("an archive check failure blocks reading history until a successful retry", async () => {
   const clients = createTestAgentClients();
   const scan = vi.fn(async (): Promise<string[]> => []);
   clients.codex!.listArchivedSessionIds = scan;
@@ -700,7 +700,7 @@ test("an archive check failure blocks opening and retry checks again before resu
     scan.mockResolvedValue([]);
     const retried = await ctx.client.fetchAgentTimeline(agent.id);
     expect(retried.agent?.archivedAt).toBeNull();
-    expect(retried.agent?.status).toBe("idle");
+    expect(retried.agent?.status).toBe("closed");
   } finally {
     await ctx.cleanup();
     await rm(cwd, { recursive: true, force: true });

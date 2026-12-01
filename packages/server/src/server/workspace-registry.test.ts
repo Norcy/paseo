@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 
 import { beforeEach, afterEach, describe, expect, test } from "vitest";
 
@@ -366,7 +366,38 @@ describe("workspace registries", () => {
     expect(await projectRegistry.list()).toEqual([first]);
   });
 
-  test("keeps lexical and symlink root spellings distinct without realpath", async () => {
+  test("reuses paths differing only in case when the filesystem treats them as the same directory", async () => {
+    await projectRegistry.initialize();
+    const rootPath = path.join(tmpDir, "Repo");
+    const alternatePath = path.join(tmpDir, "repo");
+    mkdirSync(rootPath);
+    const sameDirectory = existsSync(alternatePath);
+    if (!sameDirectory) {
+      mkdirSync(alternatePath);
+    }
+    const first = await projectRegistry.getOrCreateActiveByRoot({
+      rootPath,
+      kind: "git",
+      displayName: "Repo",
+      timestamp: "2026-03-01T00:00:00.000Z",
+    });
+    const second = await projectRegistry.getOrCreateActiveByRoot({
+      rootPath: alternatePath,
+      kind: "git",
+      displayName: "repo",
+      timestamp: "2026-03-02T00:00:00.000Z",
+    });
+
+    if (sameDirectory) {
+      expect(second).toEqual(first);
+      expect(await projectRegistry.list()).toEqual([first]);
+    } else {
+      expect(second.projectId).not.toBe(first.projectId);
+      expect(await projectRegistry.list()).toEqual([first, second]);
+    }
+  });
+
+  test("keeps differently named symlink root spellings distinct", async () => {
     await projectRegistry.initialize();
     const target = path.join(tmpDir, "target");
     const link = path.join(tmpDir, "link");
