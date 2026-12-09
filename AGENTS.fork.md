@@ -4,9 +4,10 @@
 
 ## 分支维护
 
-- `upstream/main` 是原仓库基线，`next` 是定制版主线。日常改动提交到 `next` 或从它开的短期分支。`origin/main` 保留已同步的版本，不重写历史。
-- 同步时先拉取 `upstream` 和 `origin`，确认工作区干净、远端 `next` 没有遗漏的提交，再在 `next` 上执行 `git rebase upstream/main`。用 `git log upstream/main..next` 查看定制提交。
-- 逐项解决冲突并验证定制功能。遇到有实际体验取舍的冲突，先说明两种行为再决定。验证通过后，用 `git push --force-with-lease origin next` 更新远端，拒绝时先检查远端的新提交。
+- `next` 是定制版主线。日常改动提交到 `next` 或从它开的短期分支。`origin/main` 保留已同步的版本，不重写历史。
+- 同步以上游已正式发布的稳定版标签为基线。跟进 `upstream/main` 或预发布版须经用户明确同意。
+- 先拉取 `upstream` 和 `origin`，确认工作区干净、远端 `next` 的提交已纳入本地。确认当前 `next` 基于的上游提交和目标稳定版提交，再执行 `git rebase --onto <新基线> <旧基线> next`，只重放定制提交。用 `git log <新基线>..next` 确认定制提交都接在新基线之后。
+- 逐项解决冲突并验证定制功能。遇到有实际体验取舍的冲突，先说明两种行为再决定。更新 [定制体验文档](docs/fork-changes.md) 开头记录的对照版本和提交。验证通过后，用 `git push --force-with-lease origin next` 更新远端，拒绝时先检查远端的新提交。
 
 ## 服务更新
 
