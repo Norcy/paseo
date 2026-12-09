@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useState } from "react";
 import { useToast } from "@/contexts/toast-context";
 import { openProjectConversation } from "@/projects/open-project-conversation";
-import { CircleAlert, MessageCircle, MoreVertical } from "lucide-react-native";
+import CircleAlert from "lucide-react-native/icons/circle-alert";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import MessageCircle from "lucide-react-native/icons/message-circle";
 import { useAgentDescriptor } from "@/agent-presentation";
 import { StatusRing } from "@/components/status-ring";
 import { densityIconBox } from "@/styles/density";

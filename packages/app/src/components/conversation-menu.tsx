@@ -1,6 +1,7 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Archive, Pencil } from "lucide-react-native";
+import Archive from "lucide-react-native/icons/archive";
+import Pencil from "lucide-react-native/icons/pencil";
 import { useTranslation } from "react-i18next";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { DensityIcon } from "@/components/ui/density-icon";

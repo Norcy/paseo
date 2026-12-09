@@ -1502,23 +1502,27 @@ process.stdin.on("data", (chunk) => {
 
 describe("Codex app-server provider", () => {
   test.each([
-    ["0.114.0", "auto"],
-    ["0.128.0", "auto-review"],
-  ])("reads the wrapped Codex version %s to select the default mode", async (version, mode) => {
-    const client = new CodexAppServerAgentClient(createTestLogger(), {
-      command: {
-        mode: "replace",
-        argv: [
-          process.execPath,
-          "-e",
-          "if (process.argv[1] === '--version') console.log(process.env.WRAPPED_CODEX_VERSION)",
-          "--",
-        ],
-      },
-      env: { WRAPPED_CODEX_VERSION: "codex-cli " + version },
-    });
-    await expect(client.resolveDefaultModeId({ config: createConfig({}) })).resolves.toBe(mode);
-  });
+    ["0.114.0", false],
+    ["0.128.0", true],
+  ])(
+    "checks Auto-review support on wrapped Codex %s without changing the default",
+    async (version, supported) => {
+      const client = new CodexAppServerAgentClient(createTestLogger(), {
+        command: {
+          mode: "replace",
+          argv: [
+            process.execPath,
+            "-e",
+            "if (process.argv[1] === '--version') console.log(process.env.WRAPPED_CODEX_VERSION)",
+            "--",
+          ],
+        },
+        env: { WRAPPED_CODEX_VERSION: "codex-cli " + version },
+      });
+      await expect(client["resolveAutoReviewEnabled"]()).resolves.toBe(supported);
+      await expect(client.resolveDefaultModeId()).resolves.toBe("auto");
+    },
+  );
 
   test("getAvailableModes includes auto-review when the Codex version supports it", async () => {
     const session = createSession({}, { autoReviewEnabled: true });
