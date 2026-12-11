@@ -3070,6 +3070,61 @@ describe("Codex app-server provider", () => {
     }
   });
 
+  test.each([
+    {
+      persist: ["session", "always"],
+      selectedActionId: "always_allow",
+      expected: { persist: "always" },
+    },
+    { persist: ["session", "always"], selectedActionId: "accept", expected: null },
+    { persist: ["session"], selectedActionId: "always_allow", expected: null },
+  ])(
+    "honors Computer Use approval scope for $persist and $selectedActionId",
+    async ({ persist, selectedActionId, expected }) => {
+      const appServer = createFakeCodexAppServer();
+      const session = new CodexAppServerAgentSession(
+        createConfig({ cwd: "/workspace/project" }),
+        null,
+        createTestLogger(),
+        async () => {
+          return appServer.child;
+        },
+      );
+      await session.connect();
+      try {
+        const permissionRequested = waitForNextPermission(session);
+        appServer.requestMcpElicitation({
+          threadId: "thread-1",
+          turnId: "turn-1",
+          serverName: "cua_repl",
+          message: 'Allow Computer Use to use "Google Chrome"?',
+          requestedSchema: { type: "object", properties: {} },
+          _meta: {
+            codex_approval_kind: "mcp_tool_call",
+            connector_id: "computer-use",
+            tool_name: "get_app_state",
+            tool_params: { app: "com.google.Chrome" },
+            persist,
+          },
+        });
+        const { request } = await permissionRequested;
+        expect(
+          request.actions?.some((action) => {
+            return action.id === "always_allow";
+          }) ?? false,
+        ).toBe(persist.includes("always"));
+        await session.respondToPermission(request.id, { behavior: "allow", selectedActionId });
+        await expect(appServer.waitForMcpElicitationDecision()).resolves.toEqual({
+          action: "accept",
+          content: {},
+          _meta: expected,
+        });
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
   test("initializes Codex app-server without making Paseo the request originator", async () => {
     let initializeParams: unknown;
     const appServer = createFakeCodexAppServer({

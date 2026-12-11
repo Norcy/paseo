@@ -5538,11 +5538,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
 
     if (pending.kind === "mcp_elicitation") {
-      pending.resolve({
-        action: resolvePermissionDecision(response),
-        content: response.behavior === "allow" ? {} : null,
-        _meta: null,
-      });
+      pending.resolve(resolveMcpElicitationResponse(response, pendingRequest));
       return;
     }
 
@@ -8652,6 +8648,10 @@ export class CodexAppServerAgentSession implements AgentSession {
         elicitationId: parsed.elicitationId ?? null,
       },
     };
+    const actions = readComputerUsePermissionActions(mcp, parsed._meta);
+    if (actions) {
+      request.actions = actions;
+    }
     this.pendingPermissions.set(requestId, request);
     this.mcpElicitationPermissionIds.set(serverRequestId, requestId);
     this.emitEvent({ type: "permission_requested", provider: CODEX_PROVIDER, request });
@@ -8670,6 +8670,47 @@ const CodexMcpToolApprovalMetaSchema = z.object({
 function readCodexMcpToolApproval(server: string, meta: unknown): McpToolIdentity | undefined {
   const approval = CodexMcpToolApprovalMetaSchema.safeParse(meta).data;
   return approval ? { server, tool: approval.tool_name } : undefined;
+}
+
+function readComputerUsePermissionActions(
+  mcp: McpToolIdentity | undefined,
+  meta: unknown,
+): AgentPermissionAction[] | undefined {
+  const approval = toObjectRecord(meta);
+  const app = toObjectRecord(approval?.tool_params)?.app;
+  // 只有 Codex 明确允许长期授权的桌面应用才显示该选项。
+  if (
+    mcp?.server === "cua_repl" &&
+    approval?.connector_id === "computer-use" &&
+    typeof app === "string" &&
+    app.trim() &&
+    (approval.persist === "always" ||
+      (Array.isArray(approval.persist) && approval.persist.includes("always")))
+  ) {
+    return [
+      { id: "reject", label: "Decline", behavior: "deny", variant: "danger" },
+      { id: "accept", label: "Allow Once", behavior: "allow", variant: "secondary" },
+      { id: "always_allow", label: "Always Allow", behavior: "allow", variant: "primary" },
+    ];
+  }
+}
+
+function resolveMcpElicitationResponse(
+  response: AgentPermissionResponse,
+  request: AgentPermissionRequest | null,
+) {
+  const allow = response.behavior === "allow";
+  const persist =
+    allow &&
+    response.selectedActionId === "always_allow" &&
+    request?.actions?.some((action) => {
+      return action.id === "always_allow";
+    });
+  return {
+    action: resolvePermissionDecision(response),
+    content: allow ? {} : null,
+    _meta: persist ? { persist: "always" } : null,
+  };
 }
 
 const CODEX_INSTALL_URL = "https://developers.openai.com/codex/cli";
