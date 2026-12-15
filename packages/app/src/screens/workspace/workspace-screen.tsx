@@ -3086,7 +3086,7 @@ function WorkspaceScreenContent({
           isCompact={isMobile}
           tabSwitcher={tabSwitcher}
           inDesktopTitlebar={explorerControls.inDesktopTitlebar}
-          explorerAction={explorerControls.compactAction}
+          explorerAction={isConversation ? null : explorerControls.compactAction}
           isLoading={isWorkspaceHeaderLoading}
           title={resolveCompactConversationTitle(
             Platform.OS,
@@ -3100,6 +3100,7 @@ function WorkspaceScreenContent({
           <WorkspaceHeaderMenuMobile
             pane={paneTabs?.actions.pane}
             conversationAgentId={isConversation ? focusedPaneAgentId : undefined}
+            onOpenExplorer={isConversation ? handleToggleExplorerSidebar : undefined}
             onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
             normalizedServerId={normalizedServerId}
             normalizedWorkspaceId={normalizedWorkspaceId}
@@ -3124,6 +3125,7 @@ function WorkspaceScreenContent({
       activeTab,
       focusedPaneAgentId,
       activeConversationTitle,
+      handleToggleExplorerSidebar,
       renderWorkspaceTabSwitcher,
       explorerControls.inDesktopTitlebar,
       explorerControls.compactAction,

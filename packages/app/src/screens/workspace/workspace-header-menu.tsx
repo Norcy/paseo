@@ -220,6 +220,7 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
   pane?: WorkspaceCompactHeaderActions["pane"];
   // 草稿还没有对话 ID，但菜单也不能归档它复用的工作区。
   conversationAgentId?: string | null;
+  onOpenExplorer?: () => void;
   onExitFocusMode?: () => void;
   normalizedServerId: string;
   normalizedWorkspaceId: string;
@@ -248,6 +249,7 @@ export function WorkspaceHeaderMenuMobile({
   onCreateBrowser,
   pane,
   conversationAgentId,
+  onOpenExplorer,
   onExitFocusMode,
   ...workspaceActions
 }: WorkspaceHeaderMenuMobileProps) {
@@ -322,6 +324,11 @@ export function WorkspaceHeaderMenuMobile({
         {onExitFocusMode ? (
           <DropdownMenuItem onSelect={onExitFocusMode}>
             {t("workspace.tabs.actions.exitFocusMode")}
+          </DropdownMenuItem>
+        ) : null}
+        {onOpenExplorer ? (
+          <DropdownMenuItem onSelect={onOpenExplorer}>
+            {t("workspace.tabs.explorerSidebar.open")}
           </DropdownMenuItem>
         ) : null}
         {pane?.splitRight ? (
