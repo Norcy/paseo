@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { useToast } from "@/contexts/toast-context";
-import { openProjectConversation } from "@/projects/open-project-conversation";
+import { prepareProjectConversation } from "@/projects/prepare-project-conversation";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import MessageCircle from "lucide-react-native/icons/message-circle";
@@ -129,10 +129,11 @@ function ProjectGroupHeader({
     if (isCreating || !target) return;
     setIsCreating(true);
     try {
-      await openProjectConversation(target.serverId, {
+      const conversation = await prepareProjectConversation(target.serverId, {
         projectId: target.projectId,
         projectRootPath: target.iconWorkingDir,
       });
+      navigateToWorkspace(conversation);
       onSelect();
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "Unable to create conversation");
