@@ -279,9 +279,13 @@ export function WorkspaceHeaderMenuMobile({
     return undefined;
   });
   const isConversation = conversationAgentId !== undefined;
-  const menuTitle = isConversation
-    ? t("sidebar.actions.moreActions")
-    : t("workspace.header.actions.workspaceActions");
+  const { menuLabel, sheetTitle } = useMemo(() => {
+    if (isConversation) {
+      return { menuLabel: t("sidebar.actions.moreActions"), sheetTitle: undefined };
+    }
+    const title = t("workspace.header.actions.workspaceActions");
+    return { menuLabel: title, sheetTitle: title };
+  }, [isConversation, t]);
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
   const { config } = useDaemonConfig(normalizedServerId);
   const profiles = useMemo(
@@ -323,7 +327,7 @@ export function WorkspaceHeaderMenuMobile({
         accessibilityLabel={
           scriptsMenu.needsAttention
             ? t("workspace.header.actions.workspaceActionsUnhealthy")
-            : menuTitle
+            : menuLabel
         }
       >
         {scriptsMenu.needsAttention ? (
@@ -337,7 +341,7 @@ export function WorkspaceHeaderMenuMobile({
         width={220}
         testID="workspace-header-menu"
         pages={pages}
-        sheetTitle={menuTitle}
+        sheetTitle={sheetTitle}
       >
         {onExitFocusMode ? (
           <DropdownMenuItem onSelect={onExitFocusMode}>
