@@ -3068,11 +3068,18 @@ function WorkspaceScreenContent({
       handleCloseTabById,
     ],
   );
+  const renameConversation = useMemo(() => {
+    if (!isConnected || !client || activeTab?.descriptor.target.kind !== "agent") {
+      return undefined;
+    }
+    return () => {
+      handleRenameTab(activeTab.descriptor);
+    };
+  }, [activeTab, client, handleRenameTab, isConnected]);
   // Without a pane's tabs (above a split) the header carries workspace controls only: split panes
   // keep their tab rails.
   const renderCompactWorkspaceHeader = useCallback(
     (paneTabs: WorkspaceCompactHeaderTabs | null, actionsOnly = false) => {
-      const tabSwitcher = paneTabs ? renderWorkspaceTabSwitcher(paneTabs) : null;
       const activeTarget = activeTab?.descriptor.target;
       const isConversation =
         Platform.OS === "android" &&
@@ -3084,7 +3091,7 @@ function WorkspaceScreenContent({
           headerVariant={actionsOnly ? "full" : "compact"}
           isRouteFocused={isRouteFocused}
           isCompact={isMobile}
-          tabSwitcher={tabSwitcher}
+          tabSwitcher={paneTabs && !isConversation ? renderWorkspaceTabSwitcher(paneTabs) : null}
           inDesktopTitlebar={explorerControls.inDesktopTitlebar}
           explorerAction={isConversation ? null : explorerControls.compactAction}
           isLoading={isWorkspaceHeaderLoading}
@@ -3093,13 +3100,14 @@ function WorkspaceScreenContent({
             activeConversationTitle,
             workspaceHeaderTitle,
           )}
-          subtitle={workspaceHeaderSubtitle}
+          subtitle={isConversation ? undefined : workspaceHeaderSubtitle}
           isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
           serverId={normalizedServerId}
         >
           <WorkspaceHeaderMenuMobile
             pane={paneTabs?.actions.pane}
             conversationAgentId={isConversation ? focusedPaneAgentId : undefined}
+            onRenameConversation={isConversation ? renameConversation : undefined}
             onOpenExplorer={isConversation ? handleToggleExplorerSidebar : undefined}
             onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
             normalizedServerId={normalizedServerId}
@@ -3123,6 +3131,7 @@ function WorkspaceScreenContent({
     },
     [
       activeTab,
+      renameConversation,
       focusedPaneAgentId,
       activeConversationTitle,
       handleToggleExplorerSidebar,

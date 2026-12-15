@@ -1,4 +1,4 @@
-// Run a release build with a connected workspace open and the keyboard hidden.
+// 使用已连接主机的发布版打开一条对话，并收起键盘。
 // ANDROID_SERIAL=emulator-5574 node packages/app/e2e/mobile/fold/android.mjs
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -41,8 +41,10 @@ function stateId(name) {
 
 async function expectLayout(posture) {
   const compact = posture === "CLOSED";
-  const expectedId = compact ? "workspace-tab-switcher-trigger" : "workspace-tabs-scroll";
-  const unexpectedId = compact ? "workspace-tabs-scroll" : "workspace-tab-switcher-trigger";
+  const expectedId = compact ? "workspace-header-menu-trigger" : "workspace-tabs-scroll";
+  const hiddenIds = compact
+    ? ["workspace-tabs-scroll", "workspace-tab-switcher-trigger"]
+    : ["workspace-tab-switcher-trigger"];
   const deadline = Date.now() + 15_000;
   let nodes = [];
   do {
@@ -59,7 +61,7 @@ async function expectLayout(posture) {
     nodes = data.nodes;
     if (
       nodes.some((node) => node.identifier === expectedId) &&
-      !nodes.some((node) => node.identifier === unexpectedId)
+      !nodes.some((node) => hiddenIds.includes(node.identifier))
     ) {
       writeFileSync(resolve(artifacts, `${posture}.json`), JSON.stringify(data, null, 2));
       console.log(`PASS: ${posture} uses ${compact ? "compact" : "wide"} workspace controls`);
@@ -72,7 +74,7 @@ async function expectLayout(posture) {
     resolve(artifacts, "native-failure.txt"),
     adb("shell", "dumpsys", "activity", "top"),
   );
-  assert.fail(`${posture}: expected ${expectedId}, without ${unexpectedId}`);
+  assert.fail(`${posture}: expected ${expectedId}, without ${hiddenIds.join(", ")}`);
 }
 
 const closed = stateId("CLOSED");

@@ -8,6 +8,7 @@ import Copy from "lucide-react-native/icons/copy";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Globe from "lucide-react-native/icons/globe";
 import ImportIcon from "lucide-react-native/icons/import";
+import Pencil from "lucide-react-native/icons/pencil";
 import Settings from "lucide-react-native/icons/settings";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
@@ -47,6 +48,7 @@ const ThemedArchive = withUnistyles(Archive);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedGlobe = withUnistyles(Globe);
 const ThemedImport = withUnistyles(ImportIcon);
+const ThemedPencil = withUnistyles(Pencil);
 const ThemedSettings = withUnistyles(Settings);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -55,6 +57,7 @@ const MENU_NEW_BROWSER_ICON = <ThemedGlobe size={16} uniProps={mutedColorMapping
 const MENU_IMPORT_ICON = <ThemedImport size={16} uniProps={mutedColorMapping} />;
 const MENU_COPY_ICON = <ThemedCopy size={16} uniProps={mutedColorMapping} />;
 const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
+const MENU_RENAME_ICON = <ThemedPencil size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
 function WorkspaceHeaderMenuTriggerIcon() {
   return (
@@ -221,6 +224,7 @@ export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspace
   // 草稿还没有对话 ID，但菜单也不能归档它复用的工作区。
   conversationAgentId?: string | null;
   onOpenExplorer?: () => void;
+  onRenameConversation?: () => void;
   onExitFocusMode?: () => void;
   normalizedServerId: string;
   normalizedWorkspaceId: string;
@@ -250,6 +254,7 @@ export function WorkspaceHeaderMenuMobile({
   pane,
   conversationAgentId,
   onOpenExplorer,
+  onRenameConversation,
   onExitFocusMode,
   ...workspaceActions
 }: WorkspaceHeaderMenuMobileProps) {
@@ -379,6 +384,13 @@ export function WorkspaceHeaderMenuMobile({
         {conversationAgentId ? (
           <>
             <DropdownMenuSeparator />
+            <DropdownMenuItem
+              leading={MENU_RENAME_ICON}
+              disabled={!conversation || !onRenameConversation}
+              onSelect={onRenameConversation}
+            >
+              {t("workspace.tabs.menu.rename")}
+            </DropdownMenuItem>
             <ArchiveConversationMenuItem agent={conversation} />
           </>
         ) : null}

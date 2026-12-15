@@ -17,7 +17,7 @@ interface CompactWorkspaceHeaderProps {
   serverId: string;
   isLoading: boolean;
   title: string;
-  subtitle: string;
+  subtitle?: string;
   isSubtitleDistinct: boolean;
   explorerAction: ReactNode;
   tabSwitcher: ReactNode;
@@ -45,16 +45,18 @@ export function CompactWorkspaceHeader({
   isCompact,
 }: CompactWorkspaceHeaderProps) {
   const actionsInBar = resolveWorkspaceActionPlacement(useWindowLayout()) === "vertical-bar";
-  const projectRow = useMemo(
-    () => (
+  const projectRow = useMemo(() => {
+    if (subtitle === undefined) {
+      return null;
+    }
+    return (
       <WorkspaceHeaderProjectRow
         subtitle={subtitle}
         isSubtitleDistinct={isSubtitleDistinct}
         serverId={serverId}
       />
-    ),
-    [subtitle, isSubtitleDistinct, serverId],
-  );
+    );
+  }, [subtitle, isSubtitleDistinct, serverId]);
   const symbols = {
     "tab-count": tabSwitcher,
     overflow: children,

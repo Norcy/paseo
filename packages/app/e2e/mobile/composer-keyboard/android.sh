@@ -180,8 +180,6 @@ sleep 3
 
 # Create the fixture while the client is connected so its directory replica observes the insert.
 ad wait 'id="message-input-root"' 90000
-# The compact header names the workspace, not the agent, so the chat waits below find
-# the fixture by its prompt bubble.
 run_json="$(env -u PASEO_CALLER_AGENT_ID -u PASEO_AGENT_ID -u PASEO_WORKSPACE_ID \
   npm run --silent cli -- run "${AGENT_TITLE}" \
   --background \
@@ -229,7 +227,7 @@ run_chat_baseline() {
     node "${ASSERT}" rect "${ARTIFACTS_DIR}/baseline.json" "message-input-attach-button"
   )
   read -r _ header_y _ < <(
-    node "${ASSERT}" rect "${ARTIFACTS_DIR}/baseline.json" "workspace-tab-switcher-trigger"
+    node "${ASSERT}" rect "${ARTIFACTS_DIR}/baseline.json" "workspace-header-menu-trigger"
   )
 
   adb shell input keyevent HOME
@@ -743,15 +741,15 @@ adb shell am start -a android.intent.action.VIEW -d "paseo://h/${SERVER_ID}/agen
 ad wait "text=\"${AGENT_TITLE}\"" 10000
 run_host chat
 ad keyboard dismiss || true
-ad press 'id="workspace-tab-switcher-trigger"' --settle
-ad wait 'id="workspace-tab-switcher-new-agent"' 10000
-ad press 'id="workspace-tab-switcher-new-agent"' --settle
+adb shell am start -a android.intent.action.VIEW \
+  -d "paseo://h/${SERVER_ID}/workspace/${workspace_id}?open=draft%3Adraft_keyboard_$(date +%s)" \
+  "${APP_ID}" >/dev/null
 # Only a draft offers to import a session.
 ad wait 'id="composer-import-agent-pill"' 10000
 run_host workspace-draft
 ad keyboard dismiss || true
-ad press 'id="menu-button"' --settle
-ad press 'id="sidebar-global-new-workspace"' --settle
+adb shell am start -a android.intent.action.VIEW \
+  -d "paseo://new?serverId=${SERVER_ID}" "${APP_ID}" >/dev/null
 ad wait 'id="workspace-create-submit"' 10000
 run_host new-workspace
 
