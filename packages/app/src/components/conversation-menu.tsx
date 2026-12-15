@@ -14,22 +14,17 @@ import { confirmDialog } from "@/utils/confirm-dialog";
 const archiveIcon = <DensityIcon icon={Archive} size="xs" color="foregroundMuted" />;
 const renameIcon = <DensityIcon icon={Pencil} size="xs" color="foregroundMuted" />;
 
-export function ConversationMenu({ agent, children }: { agent?: Agent; children: ReactNode }) {
+export function ArchiveConversationMenuItem({ agent }: { agent: Agent | undefined }) {
   const { t } = useTranslation();
   const toast = useToast();
-  const [renaming, setRenaming] = useState(false);
-  const client = useSessionStore((state) =>
-    agent ? (state.sessions[agent.serverId]?.client ?? null) : null,
-  );
-  const queryClient = useQueryClient();
+  const client = useSessionStore((state) => {
+    return agent ? state.sessions[agent.serverId]?.client : undefined;
+  });
   const { archiveAgent, isArchivingAgent } = useArchiveAgent();
-  const archiving = agent
-    ? isArchivingAgent({ serverId: agent.serverId, agentId: agent.id })
-    : false;
-  const handleRename = useCallback(() => setRenaming(true), []);
-  const handleRenameClose = useCallback(() => setRenaming(false), []);
   const handleArchive = useCallback(() => {
-    if (!agent) return;
+    if (!agent) {
+      return;
+    }
     void (async () => {
       if (
         agent.status === "running" &&
@@ -48,6 +43,33 @@ export function ConversationMenu({ agent, children }: { agent?: Agent; children:
       toast.error(String(error));
     });
   }, [agent, archiveAgent, t, toast]);
+
+  return (
+    <DropdownMenuItem
+      leading={archiveIcon}
+      onSelect={handleArchive}
+      disabled={
+        !client || !agent || isArchivingAgent({ serverId: agent.serverId, agentId: agent.id })
+      }
+    >
+      {t("agentList.archiveSheet.archive")}
+    </DropdownMenuItem>
+  );
+}
+
+export function ConversationMenu({ agent, children }: { agent?: Agent; children: ReactNode }) {
+  const { t } = useTranslation();
+  const [renaming, setRenaming] = useState(false);
+  const client = useSessionStore((state) =>
+    agent ? (state.sessions[agent.serverId]?.client ?? null) : null,
+  );
+  const queryClient = useQueryClient();
+  const { isArchivingAgent } = useArchiveAgent();
+  const archiving = agent
+    ? isArchivingAgent({ serverId: agent.serverId, agentId: agent.id })
+    : false;
+  const handleRename = useCallback(() => setRenaming(true), []);
+  const handleRenameClose = useCallback(() => setRenaming(false), []);
   const handleRenameSubmit = useCallback(
     async (title: string) => {
       if (!client || !agent) throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -73,13 +95,7 @@ export function ConversationMenu({ agent, children }: { agent?: Agent; children:
               >
                 {t("workspace.tabs.menu.rename")}
               </DropdownMenuItem>
-              <DropdownMenuItem
-                leading={archiveIcon}
-                onSelect={handleArchive}
-                disabled={!client || archiving}
-              >
-                {t("agentList.archiveSheet.archive")}
-              </DropdownMenuItem>
+              <ArchiveConversationMenuItem agent={agent} />
             </>
           ) : null}
         </DropdownMenuContent>
