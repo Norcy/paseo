@@ -49,7 +49,10 @@ export function ArchiveConversationMenuItem({ agent }: { agent: Agent | undefine
       leading={archiveIcon}
       onSelect={handleArchive}
       disabled={
-        !client || !agent || isArchivingAgent({ serverId: agent.serverId, agentId: agent.id })
+        !client ||
+        !agent ||
+        !!agent.archivedAt ||
+        isArchivingAgent({ serverId: agent.serverId, agentId: agent.id })
       }
     >
       {t("agentList.archiveSheet.archive")}

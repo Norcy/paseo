@@ -678,16 +678,6 @@ function getHostDisplayName(host: { label?: string | null } | null, fallback: st
   return trimmed ? trimmed : fallback;
 }
 
-function getAgentIdFromTabTarget(target: WorkspaceTabTarget | undefined): string | null {
-  return target?.kind === "agent" ? target.agentId : null;
-}
-
-function getActiveConversationAgentId(
-  tab: { descriptor: { target: WorkspaceTabTarget } } | null | undefined,
-): string | null {
-  return tab ? getAgentIdFromTabTarget(tab.descriptor.target) : null;
-}
-
 function resolveAgentTitle(
   agents: Map<string, { title: string | null }> | undefined,
   agentId: string | null,
@@ -695,11 +685,7 @@ function resolveAgentTitle(
   return agentId ? (agents?.get(agentId)?.title?.trim() ?? null) : null;
 }
 
-function useCompactConversationTitle(
-  serverId: string,
-  tab: { descriptor: { target: WorkspaceTabTarget } } | null | undefined,
-): string | null {
-  const agentId = getActiveConversationAgentId(tab);
+function useCompactConversationTitle(serverId: string, agentId: string | null): string | null {
   return useSessionStore((state) => resolveAgentTitle(state.sessions[serverId]?.agents, agentId));
 }
 
@@ -1626,7 +1612,10 @@ function WorkspaceScreenContent({
 
   const activeTabId = focusedPaneTabState.activeTabId;
   const activeTab = focusedPaneTabState.activeTab;
-  const activeConversationTitle = useCompactConversationTitle(normalizedServerId, activeTab);
+  const activeConversationTitle = useCompactConversationTitle(
+    normalizedServerId,
+    focusedPaneAgentId,
+  );
 
   const tabs = useMemo<WorkspaceTabDescriptor[]>(
     () => focusedPaneTabState.tabs.map((tab) => tab.descriptor),
@@ -3084,6 +3073,12 @@ function WorkspaceScreenContent({
   const renderCompactWorkspaceHeader = useCallback(
     (paneTabs: WorkspaceCompactHeaderTabs | null, actionsOnly = false) => {
       const tabSwitcher = paneTabs ? renderWorkspaceTabSwitcher(paneTabs) : null;
+      const activeTarget = activeTab?.descriptor.target;
+      const isConversation =
+        Platform.OS === "android" &&
+        isMobile &&
+        paneTabs !== null &&
+        (activeTarget?.kind === "agent" || activeTarget?.kind === "draft");
       return (
         <CompactWorkspaceHeader
           headerVariant={actionsOnly ? "full" : "compact"}
@@ -3104,6 +3099,7 @@ function WorkspaceScreenContent({
         >
           <WorkspaceHeaderMenuMobile
             pane={paneTabs?.actions.pane}
+            conversationAgentId={isConversation ? focusedPaneAgentId : undefined}
             onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
             normalizedServerId={normalizedServerId}
             normalizedWorkspaceId={normalizedWorkspaceId}
@@ -3125,6 +3121,8 @@ function WorkspaceScreenContent({
       );
     },
     [
+      activeTab,
+      focusedPaneAgentId,
       activeConversationTitle,
       renderWorkspaceTabSwitcher,
       explorerControls.inDesktopTitlebar,

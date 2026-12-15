@@ -314,8 +314,8 @@ export const zhCN: TranslationResources = {
       loadingHistory: "正在加载代理历史记录",
       timelineSyncFailed: "无法刷新代理历史记录。",
       timelineSyncRetrying: "正在重试…",
-      archivingTitle: "正在归档 Agent...",
-      archivingSubtitle: "请稍候，我们正在归档这个 Agent。",
+      archivingTitle: "正在归档对话...",
+      archivingSubtitle: "请稍候，正在归档这条对话。",
     },
     unavailable: {
       selectedHost: "选中的 Host",
@@ -329,7 +329,7 @@ export const zhCN: TranslationResources = {
       showAgainWhenReachable: "Host 可访问后将再次显示此 Agent。",
     },
     archived: {
-      callout: "此 Agent 已归档",
+      callout: "此对话已归档",
       unarchive: "取消归档",
       unarchiving: "正在取消归档...",
     },
@@ -371,7 +371,7 @@ export const zhCN: TranslationResources = {
     archiveSheet: {
       hostOffline: "Host 离线",
       runningAgent: "此 Agent 仍在运行。归档会停止该 Agent。",
-      archive: "归档",
+      archive: "归档对话",
     },
   },
   message: {
@@ -870,8 +870,8 @@ export const zhCN: TranslationResources = {
         archive: "归档",
         closeTerminalTitle: "关闭 Terminal？",
         closeTerminalMessage: "此 Terminal 中任何正在运行的进程都会立即停止。",
-        archiveRunningAgentTitle: "归档正在运行的 Agent？",
-        archiveRunningAgentMessage: "此 Agent 仍在运行。归档会停止该 Agent 并关闭标签。",
+        archiveRunningAgentTitle: "归档正在运行的对话？",
+        archiveRunningAgentMessage: "归档这条对话会停止当前运行并关闭标签。",
         closeTabsLeftTitle: "关闭左侧标签？",
         closeTabsRightTitle: "关闭右侧标签？",
         closeOtherTabsTitle: "关闭其他标签？",

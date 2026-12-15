@@ -25,6 +25,8 @@ import {
   iconButtonChromeStyle,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
+import { ArchiveConversationMenuItem } from "@/components/conversation-menu";
+import { useSessionStore } from "@/stores/session-store";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { useActiveWorkspaceArchive } from "@/hooks/use-active-workspace-archive";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
@@ -216,6 +218,8 @@ function HeaderMenuProfileItem({
 
 export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspaceActions {
   pane?: WorkspaceCompactHeaderActions["pane"];
+  // 草稿还没有对话 ID，但菜单也不能归档它复用的工作区。
+  conversationAgentId?: string | null;
   onExitFocusMode?: () => void;
   normalizedServerId: string;
   normalizedWorkspaceId: string;
@@ -243,6 +247,7 @@ export function WorkspaceHeaderMenuMobile({
   onCreateTerminalWithProfile,
   onCreateBrowser,
   pane,
+  conversationAgentId,
   onExitFocusMode,
   ...workspaceActions
 }: WorkspaceHeaderMenuMobileProps) {
@@ -257,6 +262,16 @@ export function WorkspaceHeaderMenuMobile({
   );
   const { t } = useTranslation();
   const router = useRouter();
+  const conversation = useSessionStore((state) => {
+    if (conversationAgentId) {
+      return state.sessions[normalizedServerId]?.agents.get(conversationAgentId);
+    }
+    return undefined;
+  });
+  const isConversation = conversationAgentId !== undefined;
+  const menuTitle = isConversation
+    ? t("sidebar.actions.moreActions")
+    : t("workspace.header.actions.workspaceActions");
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
   const { config } = useDaemonConfig(normalizedServerId);
   const profiles = useMemo(
@@ -288,7 +303,7 @@ export function WorkspaceHeaderMenuMobile({
         accessibilityLabel={
           scriptsMenu.needsAttention
             ? t("workspace.header.actions.workspaceActionsUnhealthy")
-            : t("workspace.header.actions.workspaceActions")
+            : menuTitle
         }
       >
         {scriptsMenu.needsAttention ? (
@@ -302,7 +317,7 @@ export function WorkspaceHeaderMenuMobile({
         width={220}
         testID="workspace-header-menu"
         pages={pages}
-        sheetTitle={t("workspace.header.actions.workspaceActions")}
+        sheetTitle={menuTitle}
       >
         {onExitFocusMode ? (
           <DropdownMenuItem onSelect={onExitFocusMode}>
@@ -341,15 +356,25 @@ export function WorkspaceHeaderMenuMobile({
           </DropdownMenuItem>
         ) : null}
         <WorkspaceHeaderWorkspaceActionItems {...workspaceActions} />
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          testID="workspace-header-archive-workspace"
-          leading={MENU_ARCHIVE_ICON}
-          disabled={!canArchive}
-          onSelect={handleArchiveWorkspace}
-        >
-          {t("sidebar.workspace.actions.archiveWorkspace")}
-        </DropdownMenuItem>
+        {!isConversation ? (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem
+              testID="workspace-header-archive-workspace"
+              leading={MENU_ARCHIVE_ICON}
+              disabled={!canArchive}
+              onSelect={handleArchiveWorkspace}
+            >
+              {t("sidebar.workspace.actions.archiveWorkspace")}
+            </DropdownMenuItem>
+          </>
+        ) : null}
+        {conversationAgentId ? (
+          <>
+            <DropdownMenuSeparator />
+            <ArchiveConversationMenuItem agent={conversation} />
+          </>
+        ) : null}
         <DropdownMenuSeparator />
         <DropdownMenuLabel>{t("workspace.tabs.actions.terminalProfilesMenu")}</DropdownMenuLabel>
         {profiles.map((profile) => (
