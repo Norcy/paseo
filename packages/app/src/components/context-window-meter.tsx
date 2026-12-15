@@ -59,6 +59,22 @@ function getUsagePercentage(maxTokens: number, usedTokens: number): number | nul
   return (usedTokens / maxTokens) * 100;
 }
 
+function useContextWindowUsage(maxTokens: number | null, usedTokens: number | null) {
+  return useMemo(() => {
+    if (maxTokens === null || usedTokens === null) {
+      return null;
+    }
+    const percentage = getUsagePercentage(maxTokens, usedTokens);
+    if (percentage === null) {
+      return null;
+    }
+    return {
+      percentage,
+      details: { percentage: Math.round(percentage), maxTokens, usedTokens },
+    };
+  }, [maxTokens, usedTokens]);
+}
+
 function clampPercentage(value: number): number {
   return Math.max(0, Math.min(100, value));
 }
@@ -184,17 +200,11 @@ export function ContextWindowMeter({
     setIsSheetOpen(true);
   }, []);
   const closeSheet = useCallback(() => setIsSheetOpen(false), []);
-  const percentage =
-    maxTokens !== null && usedTokens !== null ? getUsagePercentage(maxTokens, usedTokens) : null;
+  const usage = useContextWindowUsage(maxTokens, usedTokens);
+  const percentage = usage?.percentage ?? null;
+  const context = usage?.details ?? null;
   const geometry = getMeterGeometry(showPercentage, toolbarRing);
 
-  const context = useMemo(
-    () =>
-      percentage !== null && maxTokens !== null && usedTokens !== null
-        ? { percentage: Math.round(percentage), maxTokens, usedTokens }
-        : null,
-    [percentage, maxTokens, usedTokens],
-  );
   const meterColors = useCallback(
     (theme: Theme) => ({
       progressColor: getProgressColor(percentage ?? 0, theme),
