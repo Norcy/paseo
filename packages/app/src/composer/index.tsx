@@ -829,6 +829,7 @@ interface ComposerProps {
   agentId: string;
   serverId: string;
   workspaceId?: string | null;
+  contextUsageInHeader?: boolean;
   isPaneFocused: boolean;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
@@ -1169,6 +1170,7 @@ function ComposerContentImpl({
   agentId,
   serverId,
   workspaceId,
+  contextUsageInHeader,
   onSubmitMessage,
   onClientSlashCommand,
   hasExternalContent = false,
@@ -2197,7 +2199,7 @@ function ComposerContentImpl({
     ],
   );
 
-  const showsUsage = mode.showUsage;
+  const showsUsage = mode.showUsage && !contextUsageInHeader;
   const beforeVoiceContent = useMemo(
     () =>
       hasAgent && showsUsage ? (

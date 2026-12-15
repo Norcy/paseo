@@ -18,6 +18,8 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
+  DropdownMenuSubTrigger,
+  type MenuPageDefinition,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -26,6 +28,7 @@ import {
   iconButtonChromeStyle,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
+import { AgentContextWindowDetails } from "@/components/context-window-meter";
 import { ArchiveConversationMenuItem } from "@/components/conversation-menu";
 import { useSessionStore } from "@/stores/session-store";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
@@ -295,10 +298,20 @@ export function WorkspaceHeaderMenuMobile({
   }, [archive]);
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
   const pluginMenu = usePluginWorkspaceMenu(normalizedServerId, normalizedWorkspaceId);
-  const pages = useMemo(
-    () => [...scriptsMenu.pages, ...pluginMenu.pages],
-    [scriptsMenu.pages, pluginMenu.pages],
-  );
+  const contextTitle = t("contextWindow.title");
+  const pages = useMemo(() => {
+    const menuPages: MenuPageDefinition[] = [...scriptsMenu.pages, ...pluginMenu.pages];
+    if (conversationAgentId) {
+      menuPages.push({
+        id: "conversation-context",
+        title: contextTitle,
+        content: (
+          <AgentContextWindowDetails serverId={normalizedServerId} agentId={conversationAgentId} />
+        ),
+      });
+    }
+    return menuPages;
+  }, [scriptsMenu.pages, pluginMenu.pages, conversationAgentId, contextTitle, normalizedServerId]);
 
   return (
     <DropdownMenu compactMode="sheet">
@@ -335,6 +348,22 @@ export function WorkspaceHeaderMenuMobile({
           <DropdownMenuItem onSelect={onOpenExplorer}>
             {t("workspace.tabs.explorerSidebar.open")}
           </DropdownMenuItem>
+        ) : null}
+        {conversationAgentId ? (
+          <>
+            <DropdownMenuSubTrigger id="conversation-context">
+              {contextTitle}
+            </DropdownMenuSubTrigger>
+            <DropdownMenuItem
+              leading={MENU_RENAME_ICON}
+              disabled={!conversation || !onRenameConversation}
+              onSelect={onRenameConversation}
+            >
+              {t("workspace.tabs.menu.rename")}
+            </DropdownMenuItem>
+            <ArchiveConversationMenuItem agent={conversation} />
+            <DropdownMenuSeparator />
+          </>
         ) : null}
         {pane?.splitRight ? (
           <DropdownMenuItem onSelect={pane.splitRight}>
@@ -379,19 +408,6 @@ export function WorkspaceHeaderMenuMobile({
             >
               {t("sidebar.workspace.actions.archiveWorkspace")}
             </DropdownMenuItem>
-          </>
-        ) : null}
-        {conversationAgentId ? (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              leading={MENU_RENAME_ICON}
-              disabled={!conversation || !onRenameConversation}
-              onSelect={onRenameConversation}
-            >
-              {t("workspace.tabs.menu.rename")}
-            </DropdownMenuItem>
-            <ArchiveConversationMenuItem agent={conversation} />
           </>
         ) : null}
         <DropdownMenuSeparator />

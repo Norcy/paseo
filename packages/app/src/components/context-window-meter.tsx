@@ -16,6 +16,7 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
+import { useSessionStore } from "@/stores/session-store";
 import { useHostReportsUsage } from "@/usage";
 import type { Theme } from "@/styles/theme";
 import { TOOLBAR_DISC_SIZE, type ToolbarRing } from "@/components/ui/control-geometry";
@@ -343,7 +344,35 @@ export function ContextWindowMeter({
   );
 }
 
+export function AgentContextWindowDetails({
+  serverId,
+  agentId,
+}: Pick<ContextWindowMeterProps, "serverId" | "agentId">) {
+  const agent = useSessionStore((state) => {
+    return state.sessions[serverId]?.agents.get(agentId);
+  });
+  const maxTokens = agent?.lastUsage?.contextWindowMaxTokens ?? null;
+  const usedTokens = agent?.lastUsage?.contextWindowUsedTokens ?? null;
+  const totalCostUsd = agent?.lastUsage?.totalCostUsd;
+  const usage = useContextWindowUsage(maxTokens, usedTokens);
+
+  return (
+    <View style={styles.menuDetails}>
+      <ContextWindowDetails
+        serverId={serverId}
+        agentId={agentId}
+        context={usage?.details ?? null}
+        sessionCost={typeof totalCostUsd === "number" ? formatSessionCost(totalCostUsd) : null}
+        sessionMetrics={agent?.sessionMetrics ?? EMPTY_METRICS}
+        showTitle={false}
+        refreshable
+      />
+    </View>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
+  menuDetails: { padding: theme.spacing[4], gap: theme.spacing[4] },
   container: {
     width: TOOLBAR_DISC_SIZE,
     height: TOOLBAR_DISC_SIZE,

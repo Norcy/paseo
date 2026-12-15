@@ -17,7 +17,7 @@ import React, {
   useSyncExternalStore,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { StyleSheet as RNStyleSheet, Text, View } from "react-native";
+import { Platform, StyleSheet as RNStyleSheet, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { shallow, useShallow } from "zustand/shallow";
@@ -1845,6 +1845,7 @@ interface AgentComposerProps {
 /** What differs between the composer of a workspace tab and that of an embed. */
 interface AgentComposerSurfaceProps {
   workspaceId: string | null;
+  contextUsageInHeader?: boolean;
   onClientSlashCommand: (command: ClientSlashCommand) => Promise<void>;
   attachmentScopeKeys?: readonly string[];
   onOpenWorkspaceAttachment?: (attachment: WorkspaceComposerAttachment) => void;
@@ -1866,6 +1867,7 @@ function AgentComposer({
   onComposerHeightChange,
   onMessageSent,
   workspaceId,
+  contextUsageInHeader,
   onClientSlashCommand,
   attachmentScopeKeys,
   onOpenWorkspaceAttachment,
@@ -1884,6 +1886,7 @@ function AgentComposer({
         agentId={agentId}
         serverId={serverId}
         workspaceId={workspaceId}
+        contextUsageInHeader={contextUsageInHeader}
         blurOnSubmit={hasSoftwareKeyboard}
         isPaneFocused={isPaneFocused}
         textSource={agentInputDraft.textSource}
@@ -1989,6 +1992,9 @@ function PaneAgentComposer(props: AgentComposerProps) {
     <AgentComposer
       {...props}
       workspaceId={workspaceId}
+      contextUsageInHeader={
+        Platform.OS === "android" && isCompactFormFactor && paneContext.host === "main"
+      }
       onClientSlashCommand={handleClientSlashCommand}
       attachmentScopeKeys={attachmentScopeKeys}
       onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
