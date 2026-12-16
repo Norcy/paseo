@@ -18,8 +18,6 @@ import {
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
-  DropdownMenuSubTrigger,
-  type MenuPageDefinition,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import {
@@ -28,7 +26,6 @@ import {
   iconButtonChromeStyle,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
-import { AgentContextWindowDetails } from "@/components/context-window-meter";
 import { ArchiveConversationMenuItem } from "@/components/conversation-menu";
 import { useSessionStore } from "@/stores/session-store";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
@@ -222,12 +219,60 @@ function HeaderMenuProfileItem({
   );
 }
 
+export function ConversationHeaderMenu({
+  serverId,
+  agentId,
+  onRename,
+  onOpenExplorer,
+}: {
+  serverId: string;
+  agentId: string | null;
+  onRename?: () => void;
+  onOpenExplorer: () => void;
+}) {
+  const { t } = useTranslation();
+  const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  const conversation = useSessionStore((state) => {
+    if (agentId) {
+      return state.sessions[serverId]?.agents.get(agentId);
+    }
+    return undefined;
+  });
+
+  return (
+    <DropdownMenu compactMode="sheet">
+      <DropdownMenuTrigger
+        testID="workspace-header-menu-trigger"
+        style={triggerStyle}
+        hitSlop={COMPACT_HEADER_BUTTON_HIT_SLOP}
+        accessibilityRole="button"
+        accessibilityLabel={t("sidebar.actions.moreActions")}
+      >
+        <WorkspaceHeaderMenuTriggerIcon />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" width={220} testID="workspace-header-menu">
+        {agentId ? (
+          <>
+            <ArchiveConversationMenuItem agent={conversation} />
+            <DropdownMenuItem
+              leading={MENU_RENAME_ICON}
+              disabled={!conversation || !onRename}
+              onSelect={onRename}
+            >
+              {t("workspace.tabs.menu.rename")}
+            </DropdownMenuItem>
+          </>
+        ) : null}
+        <DropdownMenuItem onSelect={onOpenExplorer}>
+          {t("workspace.tabs.explorerSidebar.open")}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
 export interface WorkspaceHeaderMenuMobileProps extends WorkspaceHeaderWorkspaceActions {
   pane?: WorkspaceCompactHeaderActions["pane"];
-  // 草稿还没有对话 ID，但菜单也不能归档它复用的工作区。
-  conversationAgentId?: string | null;
-  onOpenExplorer?: () => void;
-  onRenameConversation?: () => void;
   onExitFocusMode?: () => void;
   normalizedServerId: string;
   normalizedWorkspaceId: string;
@@ -255,9 +300,6 @@ export function WorkspaceHeaderMenuMobile({
   onCreateTerminalWithProfile,
   onCreateBrowser,
   pane,
-  conversationAgentId,
-  onOpenExplorer,
-  onRenameConversation,
   onExitFocusMode,
   ...workspaceActions
 }: WorkspaceHeaderMenuMobileProps) {
@@ -272,20 +314,6 @@ export function WorkspaceHeaderMenuMobile({
   );
   const { t } = useTranslation();
   const router = useRouter();
-  const conversation = useSessionStore((state) => {
-    if (conversationAgentId) {
-      return state.sessions[normalizedServerId]?.agents.get(conversationAgentId);
-    }
-    return undefined;
-  });
-  const isConversation = conversationAgentId !== undefined;
-  const { menuLabel, sheetTitle } = useMemo(() => {
-    if (isConversation) {
-      return { menuLabel: t("sidebar.actions.moreActions"), sheetTitle: undefined };
-    }
-    const title = t("workspace.header.actions.workspaceActions");
-    return { menuLabel: title, sheetTitle: title };
-  }, [isConversation, t]);
   const triggerStyle = useIconButtonChromeStyle({ size: "large" });
   const { config } = useDaemonConfig(normalizedServerId);
   const profiles = useMemo(
@@ -302,20 +330,10 @@ export function WorkspaceHeaderMenuMobile({
   }, [archive]);
   const scriptsMenu = useWorkspaceScriptsMenuPages(scripts);
   const pluginMenu = usePluginWorkspaceMenu(normalizedServerId, normalizedWorkspaceId);
-  const contextTitle = t("contextWindow.title");
-  const pages = useMemo(() => {
-    const menuPages: MenuPageDefinition[] = [...scriptsMenu.pages, ...pluginMenu.pages];
-    if (conversationAgentId) {
-      menuPages.push({
-        id: "conversation-context",
-        title: contextTitle,
-        content: (
-          <AgentContextWindowDetails serverId={normalizedServerId} agentId={conversationAgentId} />
-        ),
-      });
-    }
-    return menuPages;
-  }, [scriptsMenu.pages, pluginMenu.pages, conversationAgentId, contextTitle, normalizedServerId]);
+  const pages = useMemo(
+    () => [...scriptsMenu.pages, ...pluginMenu.pages],
+    [scriptsMenu.pages, pluginMenu.pages],
+  );
 
   return (
     <DropdownMenu compactMode="sheet">
@@ -327,7 +345,7 @@ export function WorkspaceHeaderMenuMobile({
         accessibilityLabel={
           scriptsMenu.needsAttention
             ? t("workspace.header.actions.workspaceActionsUnhealthy")
-            : menuLabel
+            : t("workspace.header.actions.workspaceActions")
         }
       >
         {scriptsMenu.needsAttention ? (
@@ -341,33 +359,12 @@ export function WorkspaceHeaderMenuMobile({
         width={220}
         testID="workspace-header-menu"
         pages={pages}
-        sheetTitle={sheetTitle}
+        sheetTitle={t("workspace.header.actions.workspaceActions")}
       >
         {onExitFocusMode ? (
           <DropdownMenuItem onSelect={onExitFocusMode}>
             {t("workspace.tabs.actions.exitFocusMode")}
           </DropdownMenuItem>
-        ) : null}
-        {onOpenExplorer ? (
-          <DropdownMenuItem onSelect={onOpenExplorer}>
-            {t("workspace.tabs.explorerSidebar.open")}
-          </DropdownMenuItem>
-        ) : null}
-        {conversationAgentId ? (
-          <>
-            <DropdownMenuSubTrigger id="conversation-context">
-              {contextTitle}
-            </DropdownMenuSubTrigger>
-            <DropdownMenuItem
-              leading={MENU_RENAME_ICON}
-              disabled={!conversation || !onRenameConversation}
-              onSelect={onRenameConversation}
-            >
-              {t("workspace.tabs.menu.rename")}
-            </DropdownMenuItem>
-            <ArchiveConversationMenuItem agent={conversation} />
-            <DropdownMenuSeparator />
-          </>
         ) : null}
         {pane?.splitRight ? (
           <DropdownMenuItem onSelect={pane.splitRight}>
@@ -401,19 +398,15 @@ export function WorkspaceHeaderMenuMobile({
           </DropdownMenuItem>
         ) : null}
         <WorkspaceHeaderWorkspaceActionItems {...workspaceActions} />
-        {!isConversation ? (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              testID="workspace-header-archive-workspace"
-              leading={MENU_ARCHIVE_ICON}
-              disabled={!canArchive}
-              onSelect={handleArchiveWorkspace}
-            >
-              {t("sidebar.workspace.actions.archiveWorkspace")}
-            </DropdownMenuItem>
-          </>
-        ) : null}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          testID="workspace-header-archive-workspace"
+          leading={MENU_ARCHIVE_ICON}
+          disabled={!canArchive}
+          onSelect={handleArchiveWorkspace}
+        >
+          {t("sidebar.workspace.actions.archiveWorkspace")}
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuLabel>{t("workspace.tabs.actions.terminalProfilesMenu")}</DropdownMenuLabel>
         {profiles.map((profile) => (

@@ -16,7 +16,6 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
 import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import type { AgentMetric } from "@getpaseo/protocol/agent-types";
-import { useSessionStore } from "@/stores/session-store";
 import { useHostReportsUsage } from "@/usage";
 import type { Theme } from "@/styles/theme";
 import { TOOLBAR_DISC_SIZE, type ToolbarRing } from "@/components/ui/control-geometry";
@@ -58,22 +57,6 @@ function getUsagePercentage(maxTokens: number, usedTokens: number): number | nul
     return null;
   }
   return (usedTokens / maxTokens) * 100;
-}
-
-function useContextWindowUsage(maxTokens: number | null, usedTokens: number | null) {
-  return useMemo(() => {
-    if (maxTokens === null || usedTokens === null) {
-      return null;
-    }
-    const percentage = getUsagePercentage(maxTokens, usedTokens);
-    if (percentage === null) {
-      return null;
-    }
-    return {
-      percentage,
-      details: { percentage: Math.round(percentage), maxTokens, usedTokens },
-    };
-  }, [maxTokens, usedTokens]);
 }
 
 function clampPercentage(value: number): number {
@@ -201,11 +184,17 @@ export function ContextWindowMeter({
     setIsSheetOpen(true);
   }, []);
   const closeSheet = useCallback(() => setIsSheetOpen(false), []);
-  const usage = useContextWindowUsage(maxTokens, usedTokens);
-  const percentage = usage?.percentage ?? null;
-  const context = usage?.details ?? null;
+  const percentage =
+    maxTokens !== null && usedTokens !== null ? getUsagePercentage(maxTokens, usedTokens) : null;
   const geometry = getMeterGeometry(showPercentage, toolbarRing);
 
+  const context = useMemo(
+    () =>
+      percentage !== null && maxTokens !== null && usedTokens !== null
+        ? { percentage: Math.round(percentage), maxTokens, usedTokens }
+        : null,
+    [percentage, maxTokens, usedTokens],
+  );
   const meterColors = useCallback(
     (theme: Theme) => ({
       progressColor: getProgressColor(percentage ?? 0, theme),
@@ -344,35 +333,7 @@ export function ContextWindowMeter({
   );
 }
 
-export function AgentContextWindowDetails({
-  serverId,
-  agentId,
-}: Pick<ContextWindowMeterProps, "serverId" | "agentId">) {
-  const agent = useSessionStore((state) => {
-    return state.sessions[serverId]?.agents.get(agentId);
-  });
-  const maxTokens = agent?.lastUsage?.contextWindowMaxTokens ?? null;
-  const usedTokens = agent?.lastUsage?.contextWindowUsedTokens ?? null;
-  const totalCostUsd = agent?.lastUsage?.totalCostUsd;
-  const usage = useContextWindowUsage(maxTokens, usedTokens);
-
-  return (
-    <View style={styles.menuDetails}>
-      <ContextWindowDetails
-        serverId={serverId}
-        agentId={agentId}
-        context={usage?.details ?? null}
-        sessionCost={typeof totalCostUsd === "number" ? formatSessionCost(totalCostUsd) : null}
-        sessionMetrics={agent?.sessionMetrics ?? EMPTY_METRICS}
-        showTitle={false}
-        refreshable
-      />
-    </View>
-  );
-}
-
 const styles = StyleSheet.create((theme) => ({
-  menuDetails: { padding: theme.spacing[4], gap: theme.spacing[4] },
   container: {
     width: TOOLBAR_DISC_SIZE,
     height: TOOLBAR_DISC_SIZE,

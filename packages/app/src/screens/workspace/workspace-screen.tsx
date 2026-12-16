@@ -214,6 +214,7 @@ import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import {
   WorkspaceHeaderMenuDesktop,
   WorkspaceHeaderMenuMobile,
+  ConversationHeaderMenu,
 } from "@/screens/workspace/workspace-header-menu";
 import { PluginHeaderButtons } from "@/plugins";
 import {
@@ -3104,28 +3105,35 @@ function WorkspaceScreenContent({
           isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
           serverId={normalizedServerId}
         >
-          <WorkspaceHeaderMenuMobile
-            pane={paneTabs?.actions.pane}
-            conversationAgentId={isConversation ? focusedPaneAgentId : undefined}
-            onRenameConversation={isConversation ? renameConversation : undefined}
-            onOpenExplorer={isConversation ? handleToggleExplorerSidebar : undefined}
-            onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
-            normalizedServerId={normalizedServerId}
-            normalizedWorkspaceId={normalizedWorkspaceId}
-            scripts={compactHeaderScripts}
-            currentBranchName={currentBranchName}
-            showWorkspaceSetup={showWorkspaceSetup}
-            showCreateBrowserTab={showCreateBrowserTab}
-            createTerminalDisabled={createTerminalDisabled}
-            importAgentDisabled={!canOpenImportSheet}
-            copyPathDisabled={!workspaceDirectory}
-            onCreateTerminalWithProfile={handleCreateTerminalWithProfile}
-            onCreateBrowser={handleCreateBrowserTab}
-            onOpenImportSheet={openImportSheet}
-            onCopyWorkspacePath={handleCopyWorkspacePath}
-            onCopyBranchName={handleCopyBranchName}
-            onOpenSetupTab={handleOpenSetupTab}
-          />
+          {isConversation ? (
+            <ConversationHeaderMenu
+              key={focusedPaneAgentId}
+              serverId={normalizedServerId}
+              agentId={focusedPaneAgentId}
+              onRename={renameConversation}
+              onOpenExplorer={handleToggleExplorerSidebar}
+            />
+          ) : (
+            <WorkspaceHeaderMenuMobile
+              pane={paneTabs?.actions.pane}
+              onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
+              normalizedServerId={normalizedServerId}
+              normalizedWorkspaceId={normalizedWorkspaceId}
+              scripts={compactHeaderScripts}
+              currentBranchName={currentBranchName}
+              showWorkspaceSetup={showWorkspaceSetup}
+              showCreateBrowserTab={showCreateBrowserTab}
+              createTerminalDisabled={createTerminalDisabled}
+              importAgentDisabled={!canOpenImportSheet}
+              copyPathDisabled={!workspaceDirectory}
+              onCreateTerminalWithProfile={handleCreateTerminalWithProfile}
+              onCreateBrowser={handleCreateBrowserTab}
+              onOpenImportSheet={openImportSheet}
+              onCopyWorkspacePath={handleCopyWorkspacePath}
+              onCopyBranchName={handleCopyBranchName}
+              onOpenSetupTab={handleOpenSetupTab}
+            />
+          )}
         </CompactWorkspaceHeader>
       );
     },
