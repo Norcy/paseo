@@ -407,9 +407,9 @@ can replace the active turn instead.
 
 ## Permit idle runtime cleanup
 
-Paseo can release an idle resumable session after one hour when its daemon baseline allows cleanup.
+Paseo can release an idle resumable session after ten minutes when its daemon baseline allows cleanup.
 Add a provider-owned veto by advertising `session.can_stop_runtime` on the connection and the
-session's `session.opened` capabilities. Without this capability, the same baseline and one-hour
+session's `session.opened` capabilities. Without this capability, the same baseline and ten-minute
 idle period apply, and the plugin receives no safety request.
 
 Handle the safety query in your existing `send(input)` handler. It addresses the provider's own
@@ -448,7 +448,7 @@ working managed/native descendants, and outstanding local or remote finish subsc
 caller. Subscription protection lasts through registration, recovery and notification dispatch
 acknowledgment. A positive provider response never overrides these blockers. Paseo rechecks
 activity before the existing `session.close` operation. After protected work finishes, a fresh
-one-hour idle period starts. The saved provider persistence must resume the same conversation.
+ten-minute idle period starts. The saved provider persistence must resume the same conversation.
 The host setting `agents.idleRuntimeCleanup: false` disables collection for every provider.
 
 ## Publish timeline items

@@ -75,20 +75,20 @@ function scenario(enabled = true) {
   };
 }
 
-test("a runtime without a provider check is collected at exactly one hour", async () => {
+test("a runtime without a provider check is collected at exactly ten minutes", async () => {
   const s = scenario();
-  expect((await s.sweep(59)).collected).toEqual([]);
-  expect((await s.sweep(60)).collected).toEqual([
+  expect((await s.sweep(9)).collected).toEqual([]);
+  expect((await s.sweep(10)).collected).toEqual([
     { agentId: "agent", provider: "test", sessionId: "agent" },
   ]);
 });
 
-test("activity restarts the single one-hour idle period", async () => {
+test("activity restarts the ten-minute idle period", async () => {
   const s = scenario();
-  await s.sweep(59);
-  s.runtime.activity = 59 * 60_000;
-  expect((await s.sweep(118)).collected).toEqual([]);
-  expect((await s.sweep(119)).collected).toHaveLength(1);
+  await s.sweep(9);
+  s.runtime.activity = 9 * 60_000;
+  expect((await s.sweep(18)).collected).toEqual([]);
+  expect((await s.sweep(19)).collected).toHaveLength(1);
 });
 
 test.each(["foreground", "finish subscription"])(
@@ -107,13 +107,13 @@ test.each(["foreground", "finish subscription"])(
     s.runtime.busy = false;
     s.protect(false);
     expect((await s.sweep(62)).collected).toEqual([]);
-    expect((await s.sweep(121)).collected).toEqual([]);
-    expect((await s.sweep(122)).collected).toHaveLength(1);
+    expect((await s.sweep(71)).collected).toEqual([]);
+    expect((await s.sweep(72)).collected).toHaveLength(1);
   },
 );
 
 test.each(["veto", "error"])(
-  "a supported provider %s retains the runtime until a fresh idle hour passes",
+  "a supported provider %s retains the runtime until a fresh ten-minute idle period passes",
   async (decision) => {
     const s = scenario();
     s.runtime.probe = async () => {
@@ -126,8 +126,8 @@ test.each(["veto", "error"])(
     await s.sweep(119);
     s.runtime.probe = async () => true;
     expect((await s.sweep(120)).collected).toEqual([]);
-    expect((await s.sweep(179)).collected).toEqual([]);
-    expect((await s.sweep(180)).collected).toHaveLength(1);
+    expect((await s.sweep(129)).collected).toEqual([]);
+    expect((await s.sweep(130)).collected).toHaveLength(1);
   },
 );
 
@@ -140,7 +140,7 @@ test("an idle managed descendant with provider-held work vetoes its parent", asy
   expect((await s.sweep(61)).collected).toEqual([]);
   child.probe = async () => true;
   expect((await s.sweep(62)).collected).toEqual([]);
-  expect((await s.sweep(122)).collected).toHaveLength(2);
+  expect((await s.sweep(72)).collected).toHaveLength(2);
 });
 
 test("new caller protection during an async provider probe prevents stale collection", async () => {
@@ -154,7 +154,7 @@ test("new caller protection during an async provider probe prevents stale collec
   expect(s.runtime.closed).toBe(false);
   s.protect(false);
   expect((await s.sweep(62)).collected).toEqual([]);
-  expect((await s.sweep(122)).collected).toHaveLength(1);
+  expect((await s.sweep(72)).collected).toHaveLength(1);
 });
 
 test("a supported provider timeout retains ownership even if it later returns true", async () => {
@@ -193,7 +193,7 @@ test("a managed descendant without persistence still protects its parent while w
   expect((await s.sweep(61)).collected).toEqual([]);
   child.busy = false;
   expect((await s.sweep(62)).collected).toEqual([]);
-  expect((await s.sweep(122)).collected).toEqual([
+  expect((await s.sweep(72)).collected).toEqual([
     { agentId: "agent", provider: "test", sessionId: "agent" },
   ]);
   expect(child.closed).toBe(false);

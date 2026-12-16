@@ -17529,8 +17529,7 @@ test("idle cleanup gives a newly restored runtime a fresh idle window while keep
   expect((await h.sweep({ now: h.later(1) })).collected).toEqual([]);
   expect(h.closes).toBe(closesBeforeRestore);
 
-  // Sweeping 61 minutes after restoration collects the runtime as expected.
-  expect((await h.sweep({ now: h.later(61) })).collected).toHaveLength(1);
+  expect((await h.sweep({ now: h.later(11) })).collected).toHaveLength(1);
   expect(h.closes).toBe(closesBeforeRestore + 1);
 });
 
