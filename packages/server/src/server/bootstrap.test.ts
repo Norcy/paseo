@@ -92,7 +92,6 @@ function liveCleanupHost() {
       },
     },
   );
-  let minutes = 61;
   let closed = false;
   let protectedCaller = false;
   const runtime: RuntimeCleanupCandidate = {
@@ -101,7 +100,6 @@ function liveCleanupHost() {
     provider: "test",
     sessionId: "session",
     parentAgentId: undefined,
-    lastActivityAt: 0,
     isEligible: () => !closed,
     closeIfEligible: async (eligible) => {
       if (!eligible()) return false;
@@ -111,7 +109,6 @@ function liveCleanupHost() {
   };
   const cleanup = createIdleRuntimeCleanup({
     enabled: true,
-    now: () => minutes * 60_000,
     runtimes: () => [runtime],
     isProtected: () => protectedCaller,
     logger: createTestLogger(),
@@ -131,10 +128,7 @@ function liveCleanupHost() {
     protect: (value: boolean) => {
       protectedCaller = value;
     },
-    sweep: (at = minutes) => {
-      minutes = at;
-      return cleanup.sweep();
-    },
+    sweep: cleanup.sweep,
   };
 }
 
@@ -149,8 +143,7 @@ test("bootstrap's host toggle prevents collection live, persists, and leaves oth
   host.protect(true);
   expect((await host.sweep()).collected).toEqual([]);
   host.protect(false);
-  expect((await host.sweep(62)).collected).toEqual([]);
-  expect((await host.sweep(122)).collected).toHaveLength(1);
+  expect((await host.sweep()).collected).toHaveLength(1);
 });
 
 test("bootstrap's config-file reload binding disables and enables eligible collection live", async () => {

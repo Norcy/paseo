@@ -8,7 +8,6 @@ export interface RuntimeCleanupCandidate {
   readonly parentAgentId: string | undefined;
   readonly provider: string;
   readonly sessionId: string | null;
-  readonly lastActivityAt: number;
   isEligible(): boolean;
   canStopRuntime?(): Promise<boolean>;
   closeIfEligible(revalidate: () => boolean): Promise<boolean>;
@@ -18,7 +17,6 @@ interface Options {
   runtimes(): readonly RuntimeCleanupCandidate[];
   isProtected?(agentId: string): boolean;
   logger: Pick<Logger, "debug" | "info" | "warn">;
-  now?: () => number;
   schedule?: (tick: () => void, intervalMs: number) => () => void;
 }
 interface CollectionEntry {
@@ -30,17 +28,13 @@ interface CollectionResult {
   collected: CollectionEntry[];
   failures: Array<{ agentId: string; error: unknown }>;
 }
-const IDLE_PERIOD_MS = 10 * 60_000;
-
-/** Owns idle clocks, baseline eligibility, optional provider vetoes and the sweep lifetime. */
+/** Owns baseline eligibility, optional provider vetoes and the sweep lifetime. */
 export function createIdleRuntimeCleanup(options: Options) {
-  const protectedAt = new WeakMap<object, { at: number; protected: boolean }>();
   let collection: Promise<CollectionResult> | null = null;
   let stopped = false;
   let enabled = options.enabled;
   let generation = 0;
   const isProtected = options.isProtected ?? (() => false);
-  const now = options.now ?? Date.now;
 
   function familyOf(root: RuntimeCleanupCandidate, runtimes: readonly RuntimeCleanupCandidate[]) {
     const family = new Map([[root.agentId, root]]);
@@ -75,7 +69,6 @@ export function createIdleRuntimeCleanup(options: Options) {
     const sweepGeneration = generation;
     const isCurrent = () => enabled && !stopped && generation === sweepGeneration;
     if (!isCurrent()) return result;
-    const timestamp = now();
     const runtimes = options.runtimes();
     for (const runtime of runtimes) {
       if (!isCurrent()) break;
@@ -85,21 +78,12 @@ export function createIdleRuntimeCleanup(options: Options) {
         const allowed = baselineAllows(family) && (await providersAllow(family, isCurrent));
         if (!isCurrent()) break;
         if (!allowed) {
-          protectedAt.set(runtime.identity, { at: timestamp, protected: true });
           options.logger.debug(
             { agentId: runtime.agentId },
             "Idle runtime retained by a baseline or provider veto",
           );
           continue;
         }
-        const previous = protectedAt.get(runtime.identity);
-        if (previous?.protected)
-          protectedAt.set(runtime.identity, { at: timestamp, protected: false });
-        const idleSince = Math.max(
-          runtime.lastActivityAt,
-          protectedAt.get(runtime.identity)?.at ?? 0,
-        );
-        if (timestamp - idleSince < IDLE_PERIOD_MS) continue;
         const revalidate = () => {
           const currentFamily = familyOf(runtime, options.runtimes());
           return (
@@ -119,12 +103,9 @@ export function createIdleRuntimeCleanup(options: Options) {
           };
           result.collected.push(entry);
           options.logger.info(entry, "Collected idle agent runtime");
-        } else if (isCurrent()) {
-          protectedAt.set(runtime.identity, { at: timestamp, protected: true });
         }
       } catch (error) {
         if (!isCurrent()) break;
-        protectedAt.set(runtime.identity, { at: timestamp, protected: true });
         result.failures.push({ agentId: runtime.agentId, error });
         options.logger.warn(
           { agentId: runtime.agentId, err: error },

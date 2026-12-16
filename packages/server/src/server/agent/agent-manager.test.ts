@@ -13668,12 +13668,9 @@ test("idle runtime cleanup honors a provider veto and resumes the saved conversa
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
-    const now = new Date(Date.now() + 61 * 60_000);
-    expect(await collect({ now })).toEqual({ collected: [], failures: [] });
+    expect(await collect()).toEqual({ collected: [], failures: [] });
     safe = true;
-    expect(await collect({ now })).toEqual({ collected: [], failures: [] });
-    const later = new Date(now.getTime() + 61 * 60_000);
-    expect((await collect({ now: later })).collected).toEqual([
+    expect((await collect()).collected).toEqual([
       { agentId: agent.id, provider: "codex", sessionId: agent.persistence?.sessionId },
     ]);
     expect(manager.getAgent(agent.id)).toBeNull();
@@ -16396,20 +16393,17 @@ test("reads the last durable assistant response without loading a stored-only ch
 });
 
 function runtimeCleanup(manager: AgentManager) {
-  let now = Date.now();
   let protectedCaller = (_agentId: string) => false;
   const cleanup = createIdleRuntimeCleanup({
     enabled: true,
     runtimes: () => manager.getRuntimeCleanupCandidates(),
     logger,
-    now: () => now,
     isProtected: (agentId) => protectedCaller(agentId),
     schedule: () => () => {},
   });
   onTestFinished(() => cleanup.close());
-  return (options: { now: Date; isProtected?: (agentId: string) => boolean }) => {
-    now = options.now.getTime();
-    protectedCaller = options.isProtected ?? (() => false);
+  return (isProtected?: (agentId: string) => boolean) => {
+    protectedCaller = isProtected ?? (() => false);
     return cleanup.sweep();
   };
 }
@@ -16489,7 +16483,6 @@ function idleCleanupHarness() {
         workspaceId: undefined,
         labels,
       }),
-    later: (minutes: number) => new Date(Date.now() + minutes * 60_000),
   };
 }
 
@@ -16502,7 +16495,7 @@ test("idle cleanup rechecks new prompt activity after an asynchronous safety pro
     entered.resolve();
     return probe.promise;
   };
-  const sweep = h.sweep({ now: h.later(61) });
+  const sweep = h.sweep();
   await entered.promise;
   await h.manager.runAgent(agent.id, "arrived during safety query");
   probe.resolve(true);
@@ -16516,7 +16509,7 @@ test("idle cleanup retains a parent whose idle managed child owns background wor
   await h.create({ [PARENT_AGENT_ID_LABEL]: parent.id });
   h.probes[0] = async () => true;
   h.probes[1] = async () => false;
-  expect((await h.sweep({ now: h.later(61) })).collected).toEqual([]);
+  expect((await h.sweep()).collected).toEqual([]);
   expect(h.closes).toBe(0);
 });
 
@@ -16528,7 +16521,7 @@ test("idle cleanup rechecks queued deliveries admitted during the safety probe",
     queued = true;
     return true;
   };
-  expect((await h.sweep({ now: h.later(61), isProtected: () => queued })).collected).toEqual([]);
+  expect((await h.sweep(() => queued)).collected).toEqual([]);
   expect(h.closes).toBe(0);
 });
 
@@ -16538,7 +16531,7 @@ test("a prompt racing idle cleanup waits for close and resumes exactly once", as
   h.probes[0] = async () => true;
   const gate = deferred<void>();
   h.holdClose(gate.promise);
-  const sweep = h.sweep({ now: h.later(61) });
+  const sweep = h.sweep();
   await h.closeEntered.promise;
   const run = h.manager.runAgent(agent.id, "arrived while closing");
   gate.resolve();
@@ -16555,7 +16548,7 @@ test("an out-of-band command racing idle cleanup waits for the resumed runtime",
   h.probes[0] = async () => true;
   const gate = deferred<void>();
   h.holdClose(gate.promise);
-  const sweep = h.sweep({ now: h.later(61) });
+  const sweep = h.sweep();
   await h.closeEntered.promise;
   const command = startAgentRun(h.manager, agent.id, "/maintenance", logger);
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -17449,8 +17442,7 @@ test("turns keep distinct identities across an idle runtime collection and resum
       }
     };
     await consume("first", "first");
-    const later = new Date(Date.now() + 61 * 60_000);
-    expect((await collect({ now: later })).collected).toHaveLength(1);
+    expect((await collect()).collected).toHaveLength(1);
     await ensureAgentLoaded(agent.id, { agentManager: manager, agentStorage: storage, logger });
     await consume("second", "second");
     const rows = (await manager.fetchTimeline(agent.id, { limit: 0 })).rows;
@@ -17498,7 +17490,7 @@ test("workspace archive preserves a loaded history agent stamp and stamps cascad
   }
 });
 
-test("idle cleanup gives a newly restored runtime a fresh idle window while keeping historical updatedAt", async () => {
+test("idle cleanup can release a restored idle runtime while preserving historical updatedAt", async () => {
   const h = idleCleanupHarness();
   const created = await h.create();
   h.probes[0] = async () => true;
@@ -17525,11 +17517,7 @@ test("idle cleanup gives a newly restored runtime a fresh idle window while keep
   );
   expect(restored.updatedAt.getTime()).toBe(historicalUpdatedAt.getTime());
 
-  // Sweeping 1 minute after restoring an old agent must NOT immediately kill the newly opened runtime.
-  expect((await h.sweep({ now: h.later(1) })).collected).toEqual([]);
-  expect(h.closes).toBe(closesBeforeRestore);
-
-  expect((await h.sweep({ now: h.later(11) })).collected).toHaveLength(1);
+  expect((await h.sweep()).collected).toHaveLength(1);
   expect(h.closes).toBe(closesBeforeRestore + 1);
 });
 

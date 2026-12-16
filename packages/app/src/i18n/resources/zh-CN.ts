@@ -3438,7 +3438,7 @@ export const zhCN: TranslationResources = {
         },
         idleRuntimeCleanup: {
           title: "释放空闲 Agent",
-          hint: "空闲 10 分钟后释放内存。",
+          hint: "Agent 空闲时释放内存。",
           info: "停止 Agent 进程，但保留对话。发送消息即可继续。\n\n进行中的工作、待处理的通知和 Provider 安全检查会阻止清理。",
         },
       },

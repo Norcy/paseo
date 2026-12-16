@@ -46,12 +46,12 @@ Reload releases the old runtime before resuming its durable session: an idle pro
 still own an exclusive writer. A close failure retains that runtime for cleanup and blocks the
 replacement. Once closure succeeds, a failed resume leaves the durable agent closed and retryable.
 
-Idle resumable runtimes are collected after ten minutes without activity, checked once a minute.
+The daemon checks once a minute and collects idle resumable runtimes that pass its safety checks.
 Collection releases the process and preserves the agent record, conversation, relationships, and
 provider session. The next prompt resumes that session. Set `agents.idleRuntimeCleanup: false` in
 host config to disable automatic collection. The host setting applies immediately; config-file edits
 apply on reload. Disabling invalidates pending safety checks and close admission. A close already
-started finishes. Re-enabling keeps the existing idle timestamps.
+started finishes.
 
 Foreground runs, permissions and responses, queued deliveries, lifecycle operations, and working
 managed or native descendants prevent collection. Outstanding local or remote finish subscriptions
@@ -60,10 +60,9 @@ An idle managed child can still own background work.
 
 The daemon baseline always applies. An optional provider `canStopRuntime()` adds a veto: false,
 errors and timeouts retain ownership, while true cannot override daemon blockers. Without a provider
-check, the baseline decides collection after the same ten-minute idle period. Once protected work
-finishes, a fresh ten-minute idle period starts. There is no deadline that overrides a veto.
+check, the baseline decides collection. If a check blocks collection, the next sweep checks again.
 
-The `idle-runtime-cleanup/` module owns the clocks, eligibility policy and sweep lifetime.
+The `idle-runtime-cleanup/` module owns the eligibility policy and sweep lifetime.
 AgentManager supplies captured runtime capabilities and owns atomic revalidation and shutdown.
 Finish subscriptions expose caller protection through their public capability; the collector never
 reads their watches or durable records.
