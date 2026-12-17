@@ -1298,6 +1298,49 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
+  "Codex 关闭通知超时后按实际占用决定是否接手",
+  async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ho-"));
+    const dir = path.join(home, ".paseo", "codex-handoff");
+    mkdirSync(dir, { recursive: true });
+    const server = createServer((req, res) => {
+      if (req.method === "POST") {
+        res.writeHead(500).end("Timed out waiting for Codex to close the thread");
+        return;
+      }
+      res.end(req.url === "/busy" ? "owned" : "absent");
+    });
+    server.listen(path.join(dir, "1.sock"));
+    await once(server, "listening");
+    vi.stubEnv("HOME", home);
+    try {
+      const owner = {};
+      const acquire = vi.fn().mockResolvedValue(undefined);
+      const validate = vi.fn().mockResolvedValue(undefined);
+      for (const id of ["busy", "free"]) {
+        const job = await codexHandoff(
+          owner,
+          id,
+          true,
+          "agent",
+          validate,
+          acquire,
+          createTestLogger(),
+        );
+        await vi.waitFor(() => {
+          expect(job.status).toBe(id === "busy" ? "failed" : "ready");
+        });
+      }
+      expect(acquire).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+      server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
   "bulk import waits only for new busy threads and rechecks concurrent imports",
   async () => {
     const home = mkdtempSync(path.join(tmpdir(), "ho-"));
