@@ -1,6 +1,6 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
-import { CodexHandoff } from "@/components/codex-handoff";
+import { CodexHandoff, CodexHandoffContext } from "@/components/codex-handoff";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { LoadingState } from "@/components/ui/loading-state";
@@ -769,7 +769,7 @@ function AgentLoadingView(props: { serverId: string; agentId: string }) {
   );
 }
 
-function renderCodexHandoff(
+function useCodexHandoff(
   serverId: string,
   agentId: string | undefined,
   agentState: ChatAgentSelectedState,
@@ -777,6 +777,7 @@ function renderCodexHandoff(
   viewState: AgentScreenViewState,
   visibilityCatchUpError: string | null,
   retryAgentLoad: () => void,
+  surface: ConversationSurface,
 ) {
   const occupied = [
     visibilityCatchUpError,
@@ -785,19 +786,30 @@ function renderCodexHandoff(
   ].some((message) => {
     return message?.includes("already has an active writer");
   });
-  return agentId &&
-    isPaneVisible &&
-    (agentState.provider === "codex" || occupied) &&
-    !agentState.archivedAt ? (
-    <CodexHandoff
-      key={JSON.stringify([serverId, agentId])}
-      serverId={serverId}
-      id={agentId}
-      target="agent"
-      occupied={occupied}
-      onReady={retryAgentLoad}
-    />
-  ) : null;
+  const handoff = useMemo(() => {
+    if (
+      !agentId ||
+      !isPaneVisible ||
+      agentState.archivedAt ||
+      (agentState.provider !== "codex" && !occupied)
+    ) {
+      return null;
+    }
+    return { serverId, id: agentId, occupied, onReady: retryAgentLoad };
+  }, [
+    agentId,
+    isPaneVisible,
+    agentState.archivedAt,
+    agentState.provider,
+    occupied,
+    serverId,
+    retryAgentLoad,
+  ]);
+  const panelHandoff =
+    handoff && (viewState.tag !== "ready" || !surfaceShowsComposer(surface)) ? (
+      <CodexHandoff key={JSON.stringify([serverId, agentId])} {...handoff} target="agent" />
+    ) : null;
+  return { handoff, panelHandoff };
 }
 
 function ChatAgentContent({
@@ -1148,7 +1160,7 @@ function ChatAgentContent({
     t,
     onRetryLoad: retryAgentLoad,
   });
-  const handoff = renderCodexHandoff(
+  const { handoff, panelHandoff } = useCodexHandoff(
     serverId,
     agentId,
     agentState,
@@ -1156,11 +1168,12 @@ function ChatAgentContent({
     viewState,
     visibilityCatchUpError,
     retryAgentLoad,
+    surface,
   );
   if (nonReadyView) {
     return (
       <>
-        {handoff}
+        {panelHandoff}
         {nonReadyView}
       </>
     );
@@ -1176,8 +1189,8 @@ function ChatAgentContent({
     viewState.sync.isRetrying;
 
   return (
-    <>
-      {handoff}
+    <CodexHandoffContext value={handoff}>
+      {panelHandoff}
       <ChatAgentReadyContent
         serverId={serverId}
         workspaceId={workspaceId}
@@ -1207,7 +1220,7 @@ function ChatAgentContent({
         onAttentionPromptSend={attentionController.clearOnPromptSend}
         onOpenWorkspaceFile={onOpenWorkspaceFile}
       />
-    </>
+    </CodexHandoffContext>
   );
 }
 

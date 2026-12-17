@@ -1,9 +1,62 @@
-import { useEffect, useState, useRef, useCallback } from "react";
+import {
+  createContext,
+  useContext,
+  type ReactNode,
+  useEffect,
+  useState,
+  useRef,
+  useCallback,
+} from "react";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+
+export const CodexHandoffContext = createContext<{
+  serverId: string;
+  id: string;
+  occupied: boolean;
+  onReady: () => void;
+} | null>(null);
+
+export function ComposerCodexHandoff({
+  sendError,
+  clearError,
+  children,
+}: {
+  sendError: string | null;
+  clearError: () => void;
+  children: ReactNode;
+}) {
+  const chat = useContext(CodexHandoffContext);
+  const writerError = sendError?.includes("already has an active writer") === true;
+  const onReady = useStableEvent(() => {
+    if (writerError) {
+      clearError();
+    }
+    chat?.onReady();
+  });
+  if (!chat) {
+    return children;
+  }
+  // 发送失败只更新输入框，页面可能早已加载完。两处共用一个交接入口，保留草稿让用户自己重发。
+  return (
+    <>
+      <CodexHandoff
+        key={JSON.stringify([chat.serverId, chat.id])}
+        serverId={chat.serverId}
+        id={chat.id}
+        target="agent"
+        occupied={chat.occupied || writerError}
+        onReady={onReady}
+        sendFailure={writerError ? children : null}
+      />
+      {writerError ? null : children}
+    </>
+  );
+}
 
 export function CodexHandoff({
   serverId,
@@ -11,12 +64,14 @@ export function CodexHandoff({
   target,
   occupied,
   onReady,
+  sendFailure,
 }: {
   serverId: string;
   id: string;
   target: "agent" | "import";
   occupied: boolean;
   onReady: (id: string) => void;
+  sendFailure?: ReactNode;
 }) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
@@ -43,7 +98,7 @@ export function CodexHandoff({
           return;
         }
         // 普通对话首次查询失败不代表被占用，只有已知占用或申请过才显示解除按钮。
-        if (result.status === "failed" && !submit && !occupied) {
+        if (result.status === "failed" && !submit) {
           setStatus((previous) => {
             return previous === "absent" ? "absent" : "failed";
           });
@@ -71,7 +126,7 @@ export function CodexHandoff({
         }
       }
     },
-    [client, connected, supported, target, id, onReady, t, occupied],
+    [client, connected, supported, target, id, onReady, t],
   );
   const start = useCallback(() => {
     void check(true);
@@ -85,9 +140,10 @@ export function CodexHandoff({
     return stop;
   }, [check, stop]);
   if (!supported || !connected || !client) {
-    return null;
+    return sendFailure ?? null;
   }
-  if (status === "ready") {
+  // 上次交接成功后桌面端可能再次占用。新发送失败时仍应允许重新申请。
+  if (status === "ready" && !sendFailure) {
     return null;
   }
   if (!occupied && status === "absent") {

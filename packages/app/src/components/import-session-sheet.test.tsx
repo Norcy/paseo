@@ -10,7 +10,11 @@ import type {
 } from "@getpaseo/client/internal/daemon-client";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CodexHandoff } from "@/components/codex-handoff";
+import {
+  CodexHandoff,
+  CodexHandoffContext,
+  ComposerCodexHandoff,
+} from "@/components/codex-handoff";
 import { CodexImportSheet } from "@/components/codex-import-sheet";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
 
@@ -1501,6 +1505,58 @@ describe("one-click Codex import", () => {
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     expect(screen.getByText("Imported").parentElement?.textContent).toBe("3Imported");
     expect(handoff).toHaveBeenLastCalledWith("import", "target", false);
+  });
+
+  it("offers one handoff when sending discovers a writer after the chat opened", async () => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    const handoff = bulkRuntime.client.codexHandoff
+      .mockReset()
+      .mockResolvedValue({ status: "absent" });
+    const onReady = vi.fn();
+    const clearError = vi.fn(() => {
+      panel.rerender(composer(null));
+    });
+    const chat = Object.freeze({ serverId: "server-1", id: "existing", occupied: false, onReady });
+    function composer(sendError: string | null) {
+      return (
+        <CodexHandoffContext value={chat}>
+          <ComposerCodexHandoff sendError={sendError} clearError={clearError}>
+            {sendError}
+          </ComposerCodexHandoff>
+        </CodexHandoffContext>
+      );
+    }
+    const panel = render(composer(null));
+    await waitFor(() => {
+      expect(handoff).toHaveBeenCalledWith("agent", "existing", false);
+    });
+    expect(screen.queryByRole("button")).toBeNull();
+    const conflict = "Failed to resume Codex thread: thread already has an active writer";
+    panel.rerender(composer(conflict));
+    expect(screen.queryByText(conflict)).toBeNull();
+    handoff.mockResolvedValueOnce({ status: "waiting" }).mockResolvedValue({ status: "ready" });
+    fireEvent.click(screen.getByRole("button", { name: "Release and take over" }));
+    await screen.findByText("Waiting for Codex to finish…");
+    expect(clearError).not.toHaveBeenCalled();
+    await waitFor(
+      () => {
+        expect(clearError).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 3000 },
+    );
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(
+      handoff.mock.calls.filter((call) => {
+        return call[2];
+      }),
+    ).toEqual([["agent", "existing", true]]);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(handoff).toHaveBeenCalledTimes(3);
+    panel.rerender(composer(conflict));
+    expect(screen.getByRole("button", { name: "Release and take over" })).toBeTruthy();
+    panel.rerender(composer("Other error"));
+    await screen.findByText("Other error");
   });
 
   it("refreshes an existing chat after returning without submitting a second handoff", async () => {
