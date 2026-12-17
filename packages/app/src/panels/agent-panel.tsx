@@ -1,5 +1,6 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useNativeSplashHold } from "@/native-splash";
+import { CodexHandoff } from "@/components/codex-handoff";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { LoadingState } from "@/components/ui/loading-state";
@@ -768,6 +769,37 @@ function AgentLoadingView(props: { serverId: string; agentId: string }) {
   );
 }
 
+function renderCodexHandoff(
+  serverId: string,
+  agentId: string | undefined,
+  agentState: ChatAgentSelectedState,
+  isPaneVisible: boolean,
+  viewState: AgentScreenViewState,
+  visibilityCatchUpError: string | null,
+  retryAgentLoad: () => void,
+) {
+  const occupied = [
+    visibilityCatchUpError,
+    agentState.lastError,
+    viewState.tag === "error" ? viewState.message : null,
+  ].some((message) => {
+    return message?.includes("already has an active writer");
+  });
+  return agentId &&
+    isPaneVisible &&
+    (agentState.provider === "codex" || occupied) &&
+    !agentState.archivedAt ? (
+    <CodexHandoff
+      key={JSON.stringify([serverId, agentId])}
+      serverId={serverId}
+      id={agentId}
+      target="agent"
+      occupied={occupied}
+      onReady={retryAgentLoad}
+    />
+  ) : null;
+}
+
 function ChatAgentContent({
   serverId,
   workspaceId,
@@ -1116,7 +1148,23 @@ function ChatAgentContent({
     t,
     onRetryLoad: retryAgentLoad,
   });
-  if (nonReadyView) return nonReadyView;
+  const handoff = renderCodexHandoff(
+    serverId,
+    agentId,
+    agentState,
+    isPaneVisible,
+    viewState,
+    visibilityCatchUpError,
+    retryAgentLoad,
+  );
+  if (nonReadyView) {
+    return (
+      <>
+        {handoff}
+        {nonReadyView}
+      </>
+    );
+  }
   const showHistorySyncOverlay =
     viewState.tag === "ready" &&
     viewState.sync.status === "catching_up" &&
@@ -1128,35 +1176,38 @@ function ChatAgentContent({
     viewState.sync.isRetrying;
 
   return (
-    <ChatAgentReadyContent
-      serverId={serverId}
-      workspaceId={workspaceId}
-      agentId={agentId ?? tabId}
-      draft={draft}
-      surface={surface}
-      isPaneFocused={isPaneFocused}
-      isArchivingCurrentAgent={isArchivingCurrentAgent}
-      agentState={agentState}
-      effectiveAgent={effectiveAgent}
-      routeBottomAnchorRequest={routeBottomAnchorRequest}
-      hasAppliedAuthoritativeHistory={hasAppliedAuthoritativeHistory}
-      hasCachedHistory={hasImmediatelyRevealableHistory}
-      toastApi={toastApi}
-      toast={toastState}
-      dismiss={dismissToast}
-      streamViewRef={streamViewRef}
-      handleComposerHeightChange={handleComposerHeightChange}
-      handleMessageSent={handleMessageSent}
-      timelineSync={isPaneVisible && viewState.tag === "ready" ? viewState.sync : null}
-      showHistorySyncOverlay={showHistorySyncOverlay}
-      showHistorySyncError={showHistorySyncError}
-      isRetryingHistorySync={isRetryingHistorySync}
-      cwd={agentState.cwd ?? ""}
-      retryTimelineSync={retryTimelineSync}
-      onAttentionInputFocus={attentionController.clearOnInputFocus}
-      onAttentionPromptSend={attentionController.clearOnPromptSend}
-      onOpenWorkspaceFile={onOpenWorkspaceFile}
-    />
+    <>
+      {handoff}
+      <ChatAgentReadyContent
+        serverId={serverId}
+        workspaceId={workspaceId}
+        agentId={agentId ?? tabId}
+        draft={draft}
+        surface={surface}
+        isPaneFocused={isPaneFocused}
+        isArchivingCurrentAgent={isArchivingCurrentAgent}
+        agentState={agentState}
+        effectiveAgent={effectiveAgent}
+        routeBottomAnchorRequest={routeBottomAnchorRequest}
+        hasAppliedAuthoritativeHistory={hasAppliedAuthoritativeHistory}
+        hasCachedHistory={hasImmediatelyRevealableHistory}
+        toastApi={toastApi}
+        toast={toastState}
+        dismiss={dismissToast}
+        streamViewRef={streamViewRef}
+        handleComposerHeightChange={handleComposerHeightChange}
+        handleMessageSent={handleMessageSent}
+        timelineSync={isPaneVisible && viewState.tag === "ready" ? viewState.sync : null}
+        showHistorySyncOverlay={showHistorySyncOverlay}
+        showHistorySyncError={showHistorySyncError}
+        isRetryingHistorySync={isRetryingHistorySync}
+        cwd={agentState.cwd ?? ""}
+        retryTimelineSync={retryTimelineSync}
+        onAttentionInputFocus={attentionController.clearOnInputFocus}
+        onAttentionPromptSend={attentionController.clearOnPromptSend}
+        onOpenWorkspaceFile={onOpenWorkspaceFile}
+      />
+    </>
   );
 }
 

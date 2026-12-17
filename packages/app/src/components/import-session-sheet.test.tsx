@@ -10,6 +10,7 @@ import type {
 } from "@getpaseo/client/internal/daemon-client";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CodexHandoff } from "@/components/codex-handoff";
 import { CodexImportSheet } from "@/components/codex-import-sheet";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
 
@@ -211,7 +212,7 @@ vi.mock("@/runtime/host-features", () => ({
 }));
 
 const bulkRuntime = vi.hoisted(() => ({
-  client: { startCodexImport: vi.fn(), getCodexImport: vi.fn() },
+  client: { codexHandoff: vi.fn(), startCodexImport: vi.fn(), getCodexImport: vi.fn() },
   connected: true,
 }));
 vi.mock("@/components/ui/alert", () => ({
@@ -1391,6 +1392,7 @@ describe("ImportSessionSheet", () => {
 });
 
 describe("one-click Codex import", () => {
+  afterEach(cleanup);
   const completed = {
     status: "completed",
     total: 3,
@@ -1466,6 +1468,40 @@ describe("one-click Codex import", () => {
     ).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Hide failure reasons" }));
     expect(screen.queryByText("A chat open in Codex")).toBeNull();
+  });
+
+  it("refreshes an existing chat after returning without submitting a second handoff", async () => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    const handoff = bulkRuntime.client.codexHandoff.mockReset();
+    handoff
+      .mockResolvedValueOnce({ status: "owned" })
+      .mockResolvedValueOnce({ status: "waiting" })
+      .mockResolvedValueOnce({ status: "ready" });
+    const onReady = vi.fn();
+    const panel = (
+      <CodexHandoff
+        serverId="server-1"
+        target="agent"
+        id="existing"
+        occupied={false}
+        onReady={onReady}
+      />
+    );
+    const first = render(panel);
+    fireEvent.click(await screen.findByRole("button", { name: "Release and take over" }));
+    await screen.findByText("Waiting for Codex to finish…");
+    first.unmount();
+    render(panel);
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+    expect(handoff.mock.calls).toEqual([
+      ["agent", "existing", false],
+      ["agent", "existing", true],
+      ["agent", "existing", false],
+    ]);
+    expect(screen.queryByText("Waiting for Codex to finish…")).toBeNull();
   });
 
   it("requires a host update before starting a bulk import", async () => {
