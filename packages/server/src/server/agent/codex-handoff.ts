@@ -64,6 +64,21 @@ async function desktop(threadId: string, release: boolean): Promise<string> {
   return "absent";
 }
 
+export async function releaseIdleCodexThread(
+  threadId: string,
+  validate: () => Promise<void>,
+): Promise<void> {
+  for (;;) {
+    // 等待期间原对话可能已归档或切换提供商，先核对再让桌面端放手。
+    await validate();
+    if ((await desktop(threadId, true)) !== "waiting") {
+      break;
+    }
+    await delay(1000);
+  }
+  await validate();
+}
+
 // 任务归主机所有，断开手机连接不会取消任务。查询不触发释放，重复点击共享同一任务。
 export async function codexHandoff(
   owner: object,
@@ -95,15 +110,7 @@ export async function codexHandoff(
   const job: Result = { status: "waiting" };
   active.set(threadId, job);
   async function run(): Promise<void> {
-    for (;;) {
-      // 等待期间原对话可能已归档或切换提供商，先核对再让桌面端放手。
-      await validate();
-      if ((await desktop(threadId, true)) !== "waiting") {
-        break;
-      }
-      await delay(1000);
-    }
-    await validate();
+    await releaseIdleCodexThread(threadId, validate);
     await acquire();
     job.status = "ready";
   }
