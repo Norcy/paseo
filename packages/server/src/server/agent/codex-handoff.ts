@@ -1,3 +1,4 @@
+import type { Logger } from "pino";
 import { readdir } from "node:fs/promises";
 import { request } from "node:http";
 import { homedir } from "node:os";
@@ -10,6 +11,10 @@ type Result = Omit<
   "requestId"
 >;
 const jobs = new WeakMap<object, Map<string, Result>>();
+
+export function isCodexHandoffPending(owner: object, threadId: string): boolean {
+  return jobs.get(owner)?.get(threadId)?.status === "waiting";
+}
 
 async function desktop(threadId: string, release: boolean): Promise<string> {
   const dir = join(homedir(), ".paseo", "codex-handoff");
@@ -87,6 +92,8 @@ export async function codexHandoff(
   target: "import" | "agent",
   validate: () => Promise<void>,
   acquire: () => Promise<void>,
+  logger: Logger,
+  syncHistory?: () => Promise<void>,
 ): Promise<Result> {
   const active = jobs.get(owner) ?? new Map<string, Result>();
   jobs.set(owner, active);
@@ -110,12 +117,46 @@ export async function codexHandoff(
   const job: Result = { status: "waiting" };
   active.set(threadId, job);
   async function run(): Promise<void> {
+    logger.info({ threadId, target }, "codex.handoff.waiting");
     await releaseIdleCodexThread(threadId, validate);
-    await acquire();
+    // 桌面端已放手，但并发的命令查询可能仍在恢复旧连接。只重试接手和读取历史，不再释放或发送消息。
+    for (let attempt = 1; ; attempt++) {
+      job.phase = "acquiring";
+      logger.info({ threadId, attempt }, "codex.handoff.acquiring");
+      try {
+        await acquire();
+        if (syncHistory) {
+          await validate();
+          job.phase = "syncing";
+          logger.info({ threadId, attempt }, "codex.handoff.syncing");
+          await syncHistory();
+          await validate();
+        }
+        break;
+      } catch (error) {
+        if (
+          target !== "agent" ||
+          attempt >= 3 ||
+          !(error instanceof Error) ||
+          !/already has an active writer|Codex app-server (?:request timed out|exited|client is closed|session is closed)|ECONNRESET|ETIMEDOUT|EPIPE/i.test(
+            error.message,
+          )
+        ) {
+          throw error;
+        }
+        logger.warn({ threadId, attempt, phase: job.phase, err: error }, "codex.handoff.retry");
+        await delay(attempt * 1000);
+        await validate();
+      }
+    }
+    delete job.phase;
+    logger.info({ threadId, target }, "codex.handoff.ready");
     job.status = "ready";
   }
   void run()
     .catch((error: unknown) => {
+      logger.warn({ threadId, phase: job.phase ?? "waiting", err: error }, "codex.handoff.failed");
+      delete job.phase;
       job.status = "failed";
       job.error = error instanceof Error ? error.message : String(error);
     })

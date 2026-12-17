@@ -1684,6 +1684,7 @@ export const CodexHandoffResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     status: z.enum(["absent", "owned", "waiting", "ready", "failed"]),
+    phase: z.enum(["acquiring", "syncing"]).optional(),
     error: z.string().optional(),
   }),
 });

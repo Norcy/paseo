@@ -1,3 +1,4 @@
+import { isCodexHandoffPending } from "./codex-handoff.js";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -3517,6 +3518,11 @@ export class AgentManager {
       agent.activeForegroundTurnId === null &&
       !this.runs.hasRun(agent.id) &&
       !this.providerSwitchReservations.has(agent.id) &&
+      // 接手期间即使没有发送消息，也要保留这条对话的连接，直到历史同步或重试结束。
+      !(
+        agent.persistence?.provider === "codex" &&
+        isCodexHandoffPending(this, agent.persistence.sessionId)
+      ) &&
       !agent.pendingReplacement &&
       agent.pendingPermissions.size === 0 &&
       agent.inFlightPermissionResponses.size === 0 &&

@@ -1,4 +1,4 @@
-import { codexHandoff } from "./codex-handoff.js";
+import { codexHandoff, isCodexHandoffPending } from "./codex-handoff.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { CodexSessionImport } from "./codex-import.js";
@@ -1269,7 +1269,7 @@ test.skipIf(process.platform === "win32")(
         .mockRejectedValue(new Error("archived"));
       const acquire = vi.fn();
       const call = (start: boolean) => {
-        return codexHandoff(owner, "thread", start, "agent", validate, acquire);
+        return codexHandoff(owner, "thread", start, "agent", validate, acquire, createTestLogger());
       };
       expect(await call(false)).toEqual({ status: "owned" });
       expect(await call(true)).toEqual({ status: "waiting" });
@@ -1361,3 +1361,65 @@ test.skipIf(process.platform === "win32")(
     }
   },
 );
+
+test("one Codex handoff protects only its thread through writer and history retries", async ({
+  onTestFinished,
+}) => {
+  const home = mkdtempSync(path.join(tmpdir(), "ho-"));
+  vi.stubEnv("HOME", home);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const owner = {};
+  const acquire = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("thread already has an active writer"))
+    .mockResolvedValue(undefined);
+  const sync = vi
+    .fn()
+    .mockRejectedValueOnce(new Error("Codex app-server request timed out for thread/read"))
+    .mockResolvedValue(undefined);
+  const validate = vi.fn().mockResolvedValue(undefined);
+  const call = (start: boolean) => {
+    return codexHandoff(
+      owner,
+      "test-thread",
+      start,
+      "agent",
+      validate,
+      acquire,
+      createTestLogger(),
+      sync,
+    );
+  };
+  const job = await call(true);
+  await vi.waitFor(() => {
+    expect(job.phase).toBe("acquiring");
+  });
+  expect(isCodexHandoffPending(owner, "test-thread")).toBe(true);
+  expect(isCodexHandoffPending(owner, "other")).toBe(false);
+  await vi.waitFor(
+    () => {
+      expect(job.phase).toBe("syncing");
+    },
+    { timeout: 2500 },
+  );
+  expect(await call(true)).toBe(job);
+  await vi.waitFor(
+    () => {
+      expect(job).toEqual({ status: "ready" });
+    },
+    { timeout: 3500 },
+  );
+  expect(isCodexHandoffPending(owner, "test-thread")).toBe(false);
+  expect(acquire).toHaveBeenCalledTimes(3);
+  expect(sync).toHaveBeenCalledTimes(2);
+  sync.mockRejectedValue(new Error("history diverged"));
+  const failed = await call(true);
+  await vi.waitFor(() => {
+    expect(failed).toEqual({ status: "failed", error: "history diverged" });
+  });
+  expect(sync).toHaveBeenCalledTimes(3);
+  expect(isCodexHandoffPending(owner, "test-thread")).toBe(false);
+});

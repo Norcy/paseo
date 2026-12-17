@@ -5670,11 +5670,19 @@ export class Session {
             agentStorage: this.agentStorage,
             logger: this.sessionLogger,
           });
-          const history = await this.agentManager.reconcileProviderHistory(id);
-          if (history.kind === "diverged" || history.kind === "rewind_open") {
-            throw new Error("Codex history could not be synchronized");
-          }
         },
+        this.sessionLogger,
+        target === "agent"
+          ? async () => {
+              const history = await this.agentManager.reconcileProviderHistory(id);
+              if (history.kind === "diverged") {
+                throw new Error("Codex history differs from the saved conversation");
+              }
+              if (history.kind === "rewind_open") {
+                throw new Error("Codex conversation rewind is still pending");
+              }
+            }
+          : undefined,
       );
       this.emit({ type: "agent.codex.handoff.response", payload: { requestId, ...result } });
     } catch (error) {
