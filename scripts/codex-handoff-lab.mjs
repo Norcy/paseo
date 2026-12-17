@@ -70,16 +70,21 @@ async function connect(child, optOutNotificationMethods = []) {
   return client;
 }
 
+async function requestHandoff(socketPath, threadId) {
+  const req = httpRequest({ socketPath, path: "/" + threadId, method: "POST" });
+  req.end();
+  const [res] = await once(req, "response");
+  let body = "";
+  for await (const chunk of res) {
+    body += chunk;
+  }
+  assert.equal(res.statusCode, 200, body);
+  return body;
+}
+
 async function handoff(socketPath, receiver, threadId, gate) {
   for (;;) {
-    const req = httpRequest({ socketPath, path: "/" + threadId, method: "POST" });
-    req.end();
-    const [res] = await once(req, "response");
-    let body = "";
-    for await (const chunk of res) {
-      body += chunk;
-    }
-    assert.equal(res.statusCode, 200, body);
+    const body = await requestHandoff(socketPath, threadId);
     if (body === "released") {
       return receiver.request("thread/resume", { threadId });
     }
