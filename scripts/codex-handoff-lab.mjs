@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once, EventEmitter } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,12 +12,12 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
+const launcher = fileURLToPath(new URL("./codex-handoff-bridge.zsh", import.meta.url));
+
 // 只在隔离实验中代替桌面端和 Paseo 各自建立一条连接，不能接管已经启动的桌面进程。
 function startServer(home, children, bridge) {
-  const command = bridge ? process.execPath : "codex";
-  const args = bridge
-    ? [fileURLToPath(new URL("./codex-handoff-bridge.mjs", import.meta.url)), "codex", "app-server"]
-    : ["app-server"];
+  const command = bridge ? launcher : "codex";
+  const args = bridge ? [process.execPath, "codex", "app-server"] : ["app-server"];
   const child = spawn(command, args, {
     cwd: home,
     env: { HOME: home, CODEX_HOME: home, PATH: process.env.PATH },
@@ -183,7 +183,15 @@ wire_api="responses"
   a.events.on("thread/closed", (msg) => {
     closed.push(msg.params.threadId);
   });
-  const b = await connect(startServer(home, children, false));
+  const receiver = startServer(home, children, false);
+  const b = await connect(receiver);
+  // 桌面端跟踪的进程必须和直接启动时一样，否则 Computer Use 会拒绝浏览器连接。
+  const executable = (child) => {
+    return execFileSync("ps", ["-p", String(child.pid), "-o", "comm="], {
+      encoding: "utf8",
+    }).trim();
+  };
+  assert.equal(executable(owner), executable(receiver));
   const start = async () => {
     const { thread } = await a.request("thread/start", {
       cwd: home,
@@ -239,4 +247,8 @@ wire_api="responses"
   await otherTurn;
   assert.equal((await handoff(socket, b, other, gate)).thread.id, other);
   assert.deepEqual(closed, []);
+  const exited = once(owner, "close");
+  owner.stdin.end();
+  assert.deepEqual(await exited, [0, null]);
+  await assert.rejects(stat(socket), { code: "ENOENT" });
 });

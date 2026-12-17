@@ -1,14 +1,14 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { createServer } from "node:http";
+import { Socket } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 
-// 仅由桌面端的启动入口调用。标准输入输出仍属于桌面端，额外的请求只在本机处理。
-const [executable, ...args] = process.argv.slice(2);
-const child = spawn(executable, args, { stdio: ["pipe", "pipe", "inherit"] });
+// 启动脚本把标准输入输出留给桌面端。只通过这两根管道向 Codex 转发消息和请求交接。
+const codexOut = new Socket({ fd: 5, readable: true, writable: false });
+const codexIn = new Socket({ fd: 6, readable: false, writable: true });
 const prefix = randomUUID() + "-";
 const pending = new Map();
 const closing = new Map();
@@ -16,11 +16,11 @@ const writes = new Map();
 const revisions = new Map();
 const dir = join(homedir(), ".paseo", "codex-handoff");
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-const socket = join(dir, process.pid + ".sock");
+const socket = join(dir, process.ppid + ".sock");
 
 function request(method, threadId) {
   return new Promise((resolve, reject) => {
-    if (!child.stdin.writable) {
+    if (!codexIn.writable) {
       reject(new Error("Codex disconnected"));
       return;
     }
@@ -30,7 +30,7 @@ function request(method, threadId) {
       reject(new Error(method + " timed out"));
     }, 10000);
     pending.set(id, { resolve, reject, timeout });
-    child.stdin.write(JSON.stringify({ id, method, params: { threadId } }) + "\n");
+    codexIn.write(JSON.stringify({ id, method, params: { threadId } }) + "\n");
   });
 }
 
@@ -76,19 +76,19 @@ input.on("line", (line) => {
     writes.set(msg.id, threadId);
     revisions.set(threadId, randomUUID());
   }
-  if (!child.stdin.write(line + "\n")) {
+  if (!codexIn.write(line + "\n")) {
     input.pause();
   }
 });
-child.stdin.on("drain", () => {
+codexIn.on("drain", () => {
   input.resume();
 });
 input.on("close", () => {
   server.close();
-  child.stdin.end();
+  codexIn.end();
 });
 
-const output = createInterface({ input: child.stdout });
+const output = createInterface({ input: codexOut });
 output.on("line", (line) => {
   const msg = JSON.parse(line);
   if (!msg.method) {
@@ -187,13 +187,8 @@ const server = createServer(async (req, res) => {
   }
 });
 server.listen(socket);
-child.on("close", (code) => {
+// Codex 先退出时，桌面端可能还开着输入流。停止监听，避免留下失效的交接入口。
+output.on("close", () => {
   input.close();
-  process.stdin.pause();
-  process.exitCode = code ?? 1;
+  process.stdin.destroy();
 });
-for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
-  process.on(signal, () => {
-    child.kill(signal);
-  });
-}
