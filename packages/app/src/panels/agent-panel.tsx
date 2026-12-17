@@ -795,12 +795,19 @@ function useCodexHandoff(
     ) {
       return null;
     }
-    return { serverId, id: agentId, occupied, onReady: retryAgentLoad };
+    return {
+      serverId,
+      id: agentId,
+      occupied,
+      running: agentState.status === "running",
+      onReady: retryAgentLoad,
+    };
   }, [
     agentId,
     isPaneVisible,
     agentState.archivedAt,
     agentState.provider,
+    agentState.status,
     occupied,
     serverId,
     retryAgentLoad,

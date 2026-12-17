@@ -1517,7 +1517,13 @@ describe("one-click Codex import", () => {
     const clearError = vi.fn(() => {
       panel.rerender(composer(null));
     });
-    const chat = Object.freeze({ serverId: "server-1", id: "existing", occupied: false, onReady });
+    const chat = Object.freeze({
+      serverId: "server-1",
+      id: "existing",
+      occupied: false,
+      running: false,
+      onReady,
+    });
     function composer(sendError: string | null) {
       return (
         <CodexHandoffContext value={chat}>
@@ -1561,6 +1567,38 @@ describe("one-click Codex import", () => {
     expect(screen.getByRole("button", { name: "Release and take over" })).toBeTruthy();
     panel.rerender(composer("Other error"));
     await screen.findByText("Other error");
+  });
+
+  it("Paseo 开始运行后清除旧的解除占用按钮，新冲突仍可接手", async () => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    bulkRuntime.client.codexHandoff
+      .mockReset()
+      .mockResolvedValueOnce({ status: "owned" })
+      .mockResolvedValue({
+        status: "failed",
+        error: "Timed out waiting for Codex to close the thread",
+      });
+    const chat = { serverId: "server-1", id: "existing", occupied: false, onReady: vi.fn() };
+    function composer(running: boolean, sendError: string | null = null) {
+      return (
+        <CodexHandoffContext value={Object.freeze({ ...chat, running })}>
+          <ComposerCodexHandoff sendError={sendError} clearError={vi.fn()}>
+            {sendError}
+          </ComposerCodexHandoff>
+        </CodexHandoffContext>
+      );
+    }
+    const panel = render(composer(false));
+    fireEvent.click(await screen.findByRole("button", { name: "Release and take over" }));
+    await screen.findByText("Timed out waiting for Codex to close the thread");
+    panel.rerender(composer(true));
+    expect(screen.queryByRole("button")).toBeNull();
+    panel.rerender(composer(false));
+    expect(screen.queryByRole("button")).toBeNull();
+    panel.rerender(composer(false, "thread already has an active writer"));
+    expect(screen.getByRole("button", { name: "Release and take over" })).toBeTruthy();
+    expect(screen.queryByText("Timed out waiting for Codex to close the thread")).toBeNull();
   });
 
   it("refreshes an existing chat after returning without submitting a second handoff", async () => {

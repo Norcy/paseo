@@ -18,6 +18,7 @@ export const CodexHandoffContext = createContext<{
   serverId: string;
   id: string;
   occupied: boolean;
+  running: boolean;
   onReady: () => void;
 } | null>(null);
 
@@ -49,6 +50,7 @@ export function ComposerCodexHandoff({
         serverId={chat.serverId}
         id={chat.id}
         target="agent"
+        running={chat.running}
         occupied={chat.occupied || writerError}
         onReady={onReady}
         sendFailure={writerError ? children : null}
@@ -63,6 +65,7 @@ export function CodexHandoff({
   id,
   target,
   occupied,
+  running,
   onReady,
   sendFailure,
 }: {
@@ -70,6 +73,7 @@ export function CodexHandoff({
   id: string;
   target: "agent" | "import";
   occupied: boolean;
+  running?: boolean;
   onReady: (id: string) => void;
   sendFailure?: ReactNode;
 }) {
@@ -139,6 +143,17 @@ export function CodexHandoff({
     void check(false);
     return stop;
   }, [check, stop]);
+  useEffect(() => {
+    // 关闭通知超时后，桌面端可能稍后才放手。Paseo 已开始新一轮时清掉旧占用，保留交接进度和新的发送冲突。
+    if (
+      running &&
+      !sendFailure &&
+      (status === "failed" || status === "owned" || (status === "absent" && occupied))
+    ) {
+      setError("");
+      setStatus("ready");
+    }
+  }, [running, sendFailure, status, occupied]);
   if (!supported || !connected || !client) {
     return sendFailure ?? null;
   }
