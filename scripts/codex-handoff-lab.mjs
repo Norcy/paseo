@@ -2,19 +2,23 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once, EventEmitter } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
+import { createServer, request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { PassThrough } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { MessageChannel } from "node:worker_threads";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
 // 只在隔离实验中代替桌面端和 Paseo 各自建立一条连接，不能接管已经启动的桌面进程。
-function startServer(home, children) {
-  const child = spawn("codex", ["app-server"], {
+function startServer(home, children, bridge) {
+  const command = bridge ? process.execPath : "codex";
+  const args = bridge
+    ? [fileURLToPath(new URL("./codex-handoff-bridge.mjs", import.meta.url)), "codex", "app-server"]
+    : ["app-server"];
+  const child = spawn(command, args, {
     cwd: home,
     env: { HOME: home, CODEX_HOME: home, PATH: process.env.PATH },
     stdio: ["pipe", "pipe", "inherit"],
@@ -23,9 +27,7 @@ function startServer(home, children) {
   return child;
 }
 
-// 桌面端和转接程序共用一条标准输入输出连接。只截取转接程序自己的响应，
-// 桌面端的请求、审批和事件原样通过，避免把内部请求的响应交给桌面端。
-function rpc(child, forward) {
+function rpc(child) {
   const events = new EventEmitter();
   const pending = new Map();
 
@@ -38,9 +40,6 @@ function rpc(child, forward) {
       events.emit(msg.method, msg);
     }
     if (msg.method || !pending.has(msg.id)) {
-      if (forward) {
-        forward.write(line + "\n");
-      }
       return;
     }
     const handler = pending.get(msg.id);
@@ -71,24 +70,23 @@ async function connect(child) {
   return client;
 }
 
-// 交接由主机持有，调用者离开后仍会继续。只有原连接能解除这一条对话的占用。
-async function handoff(owner, receiver, threadId) {
-  const params = { threadId };
+async function handoff(socketPath, receiver, threadId, gate) {
   for (;;) {
-    const { thread } = await owner.request("thread/read", params);
-    if (thread.status.type === "idle") {
-      break;
+    const req = httpRequest({ socketPath, path: "/" + threadId, method: "POST" });
+    req.end();
+    const [res] = await once(req, "response");
+    let body = "";
+    for await (const chunk of res) {
+      body += chunk;
     }
-    assert.equal(thread.status.type, "active");
-    owner.events.emit("waiting", thread.status);
+    assert.equal(res.statusCode, 200, body);
+    if (body === "released") {
+      return receiver.request("thread/resume", { threadId });
+    }
+    assert.equal(body, "waiting");
+    gate.emit("waiting");
     await delay(100);
   }
-  // 解除订阅的响应返回时写入权可能仍未释放，必须等同一条对话关闭。
-  const closed = threadEvent(owner.events, "thread/closed", threadId);
-  const result = await owner.request("thread/unsubscribe", params);
-  assert.equal(result.status, "unsubscribed");
-  await closed;
-  return receiver.request("thread/resume", params);
 }
 
 async function threadEvent(events, method, threadId) {
@@ -173,11 +171,10 @@ base_url="http://127.0.0.1:${server.address().port}/v1"
 wire_api="responses"
 `,
   );
-  const owner = startServer(home, children);
-  const output = new PassThrough();
-  const relay = rpc(owner, output);
-  const a = await connect({ stdin: owner.stdin, stdout: output });
-  const b = await connect(startServer(home, children));
+  const owner = startServer(home, children, true);
+  const socket = join(home, ".paseo", "codex-handoff", owner.pid + ".sock");
+  const a = await connect(owner);
+  const b = await connect(startServer(home, children, false));
   const start = async () => {
     const { thread } = await a.request("thread/start", {
       cwd: home,
@@ -202,17 +199,18 @@ wire_api="responses"
   const { port1, port2 } = new MessageChannel();
   const job = once(port1, "message").then(([threadId]) => {
     port1.close();
-    return handoff(relay, b, threadId);
+    return handoff(socket, b, threadId, gate);
   });
   port2.postMessage(target);
   port2.close();
-  const [waiting] = await once(relay.events, "waiting");
+  await once(gate, "waiting");
+  const waiting = (await a.request("thread/read", { threadId: target })).thread.status;
   assert.ok(waiting.activeFlags.includes("waitingOnApproval"));
   await assert.rejects(b.request("thread/resume", { threadId: target }), /active writer/);
   const running = once(gate, "running");
   a.send({ id: prompt.id, result: { decision: "decline" } });
   await running;
-  await once(relay.events, "waiting");
+  await once(gate, "waiting");
   assert.equal((await a.request("thread/read", { threadId: target })).thread.status.type, "active");
   // 让另一条对话跨过整个交接过程，确认它无需恢复就能完成原来的任务。
   const runningOther = once(gate, "other-running");
@@ -230,5 +228,5 @@ wire_api="responses"
   await assert.rejects(b.request("thread/resume", { threadId: other }), /active writer/);
   gate.emit("finish-other");
   await otherTurn;
-  assert.equal((await handoff(relay, b, other)).thread.id, other);
+  assert.equal((await handoff(socket, b, other, gate)).thread.id, other);
 });
