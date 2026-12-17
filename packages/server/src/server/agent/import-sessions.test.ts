@@ -1182,6 +1182,56 @@ test("repeated starts share one running host import and listing errors stay visi
   expect(importer.get()?.error).toBe("Codex unavailable");
 });
 
+test("manual import can restore the current archived Codex thread but cannot recreate a retired one", async () => {
+  const harness = await ProviderImportHarness.create({ sessionId: "edited" });
+  const cwd = harness.snapshot.cwd;
+  const record = {
+    ...makeStoredProviderSession({ id: harness.snapshot.id, cwd, sessionId: "edited" }),
+    previousSessions: [{ provider: "codex", sessionId: "original" }],
+  };
+  await harness.seed(record);
+  const result = await listImportableProviderSessions({
+    request: makeRequest({ cwd, providers: ["codex"] }),
+    agentManager: {
+      listAgents: () => {
+        return [];
+      },
+      listImportableSessions: async () => {
+        return makeImportableSessionsResult(
+          ["original", "edited"].map((sessionId) => {
+            return makeImportableSession({
+              provider: "codex",
+              sessionId,
+              cwd,
+              lastActivityAt: "2026-04-30T12:02:00.000Z",
+            });
+          }),
+        );
+      },
+    },
+    agentStorage: {
+      listAll: async () => {
+        return [record];
+      },
+    },
+    providerSnapshotManager: {
+      getProviderLabel: () => {
+        return "Codex";
+      },
+    },
+  });
+  expect(
+    result.entries.map((entry) => {
+      return entry.providerHandleId;
+    }),
+  ).toEqual(["edited"]);
+  await expect(harness.import({ providerHandleId: "original", cwd })).rejects.toThrow(
+    "already imported",
+  );
+  await harness.import({ providerHandleId: "edited", cwd });
+  expect(harness.resumeAttempts).toBe(1);
+});
+
 test("a delayed Codex handoff cannot restore an archived import", async () => {
   const harness = await ProviderImportHarness.create({ sessionId: "archived" });
   await harness.seed(

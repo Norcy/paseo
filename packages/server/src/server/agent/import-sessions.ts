@@ -224,7 +224,10 @@ async function importProviderSessionNow(
   );
   const activeRecord = allMatchingRecords.find((record) => !record.archivedAt);
   // 交接等待期间，其他客户端可能已导入又归档，不能在交接完成时把它恢复。
-  if (activeRecord || (input.onlyNew && allMatchingRecords.length > 0)) {
+  // 手动导入可以恢复归档的当前线程。只有历史关联的 Codex 线程不能单独建成新对话。
+  const historicalCodexThread =
+    provider === "codex" && currentRecords.length === 0 && allMatchingRecords.length > 0;
+  if (activeRecord || historicalCodexThread || (input.onlyNew && allMatchingRecords.length > 0)) {
     throw new Error(`Provider session is already imported: ${providerHandleId}`);
   }
   const archivedRecord = currentRecords.find((record) => record.archivedAt);
@@ -391,12 +394,14 @@ async function collectImportedProviderSessions(
   }
 
   for (const record of records) {
-    if (record.archivedAt && !record.background && !record.internal) {
-      continue;
+    const restorable = record.archivedAt && !record.background && !record.internal;
+    if (!restorable) {
+      collect(record.provider, record.persistence);
     }
-    collect(record.provider, record.persistence);
     for (const previous of record.previousSessions ?? []) {
-      collect(previous.provider, previous);
+      if (!restorable || previous.provider === "codex") {
+        collect(previous.provider, previous);
+      }
     }
   }
 
