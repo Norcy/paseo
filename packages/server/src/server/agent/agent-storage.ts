@@ -186,9 +186,17 @@ function mergeStoredAgentSnapshot(
   if (existing?.background) {
     record.background = true;
   }
-  const previousSessions = overrides.hasPreviousSessionsOverride
+  let previousSessions = overrides.hasPreviousSessionsOverride
     ? overrides.options?.previousSessions
     : existing?.previousSessions;
+  // Codex 编辑和回退会切换到新线程，旧线程仍在本机。覆盖关联前记住它，避免导入时又建一条对话。
+  if (
+    existing?.persistence?.provider === "codex" &&
+    record.persistence?.provider === "codex" &&
+    existing.persistence.sessionId !== record.persistence.sessionId
+  ) {
+    previousSessions = appendUniquePreviousSession(previousSessions, existing.persistence);
+  }
   if (previousSessions && previousSessions.length > 0) {
     record.previousSessions = previousSessions;
   }
