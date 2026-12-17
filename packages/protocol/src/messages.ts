@@ -1661,6 +1661,7 @@ export const FetchRecentProviderSessionsRequestMessageSchema = z.object({
 });
 
 export const CodexImportJobSchema = z.object({
+  waiting: z.array(z.object({ sessionId: z.string(), title: z.string() })).optional(),
   status: z.enum(["running", "completed"]),
   total: z.number().int().nonnegative(),
   imported: z.number().int().nonnegative(),

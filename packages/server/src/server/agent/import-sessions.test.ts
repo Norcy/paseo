@@ -1239,3 +1239,75 @@ test.skipIf(process.platform === "win32")(
     }
   },
 );
+
+test.skipIf(process.platform === "win32")(
+  "bulk import waits only for new busy threads and rechecks concurrent imports",
+  async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ho-"));
+    const dir = path.join(home, ".paseo", "codex-handoff");
+    mkdirSync(dir, { recursive: true });
+    const requests: string[] = [];
+    const imported = new Set(["existing"]);
+    const server = createServer((req, res) => {
+      requests.push(req.url!);
+      if (req.url === "/other") {
+        imported.add("other");
+      }
+      res.end(
+        requests.filter((url) => {
+          return url === req.url;
+        }).length === 1
+          ? "waiting"
+          : "released",
+      );
+    });
+    server.listen(path.join(dir, "1.sock"));
+    await once(server, "listening");
+    vi.stubEnv("HOME", home);
+    try {
+      const importer = new CodexSessionImport();
+      importer.start({
+        list: async () => {
+          return ["busy", "existing", "other", "free"].map((id) => {
+            return { providerHandleId: id, cwd: home, title: id, firstPromptPreview: null };
+          });
+        },
+        isImported: async (id) => {
+          return imported.has(id);
+        },
+        import: async ({ providerHandleId: id }) => {
+          if (id !== "free" && requests.length < 3) {
+            throw new Error("thread already has an active writer");
+          }
+          imported.add(id);
+        },
+      });
+      await vi.waitFor(() => {
+        expect(importer.get()).toMatchObject({
+          status: "running",
+          imported: 1,
+          skipped: 1,
+          waiting: [{ sessionId: "busy" }, { sessionId: "other" }],
+          failures: [],
+        });
+      });
+      await vi.waitFor(
+        () => {
+          expect(importer.get()).toMatchObject({
+            status: "completed",
+            imported: 2,
+            skipped: 2,
+            failures: [],
+            error: null,
+          });
+        },
+        { timeout: 3500 },
+      );
+      expect(requests.sort()).toEqual(["/busy", "/busy", "/other"]);
+    } finally {
+      vi.unstubAllEnvs();
+      server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);
