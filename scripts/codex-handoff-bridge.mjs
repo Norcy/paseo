@@ -9,6 +9,7 @@ import { createInterface } from "node:readline";
 // 启动脚本把标准输入输出留给桌面端。只通过这两根管道向 Codex 转发消息和请求交接。
 const codexOut = new Socket({ fd: 5, readable: true, writable: false });
 const codexIn = new Socket({ fd: 6, readable: false, writable: true });
+const disconnected = new Error("Codex disconnected");
 const prefix = randomUUID() + "-";
 const pending = new Map();
 const closing = new Map();
@@ -21,7 +22,7 @@ const socket = join(dir, process.ppid + ".sock");
 function request(method, threadId) {
   return new Promise((resolve, reject) => {
     if (!codexIn.writable) {
-      reject(new Error("Codex disconnected"));
+      reject(disconnected);
       return;
     }
     const id = prefix + randomUUID();
@@ -111,7 +112,7 @@ output.on("line", (line) => {
   }
   if (msg.method === "thread/closed") {
     revisions.delete(msg.params.threadId);
-    closing.get(msg.params.threadId)?.();
+    closing.get(msg.params.threadId)?.("released");
     if (desktopOptedOutOfClosed) {
       return;
     }
@@ -156,7 +157,7 @@ async function check(threadId, release) {
   const closed = new Promise((resolve) => {
     closing.set(threadId, resolve);
     timer = setTimeout(() => {
-      resolve(false);
+      resolve("timeout");
     }, 15000);
   });
   try {
@@ -164,10 +165,11 @@ async function check(threadId, release) {
     if (result.status !== "unsubscribed") {
       throw new Error("Codex did not release the thread");
     }
-    if ((await closed) === false) {
+    const status = await closed;
+    if (status === "timeout") {
       throw new Error("Timed out waiting for Codex to close the thread");
     }
-    return "released";
+    return status;
   } finally {
     clearTimeout(timer);
     closing.delete(threadId);
@@ -180,15 +182,47 @@ const server = createServer(async (req, res) => {
     res.writeHead(400).end();
     return;
   }
+  const release = req.method === "POST";
+  let result;
   try {
-    res.end(await check(threadId, req.method === "POST"));
+    result = await check(threadId, release);
   } catch (error) {
-    res.writeHead(500).end(error.message);
+    if (error === disconnected && release) {
+      result = "waiting";
+    } else {
+      res.statusCode = 500;
+      result = error.message;
+    }
   }
+  // 停止监听时已经接收的请求仍会保活，桌面端要等连接超时才能收到退出通知。
+  if (!server.listening) {
+    res.shouldKeepAlive = false;
+  }
+  res.end(result);
 });
 server.listen(socket);
+
+// 一端可能刚回完消息就退出。下一次写入会先于读取结束报错，仍需通知主机复查占用。
+function handlePipeError(error) {
+  if (error.code !== "EPIPE") {
+    throw error;
+  }
+  output.close();
+}
+codexIn.on("error", handlePipeError);
+process.stdout.on("error", handlePipeError);
+
 // Codex 先退出时，桌面端可能还开着输入流。停止监听，避免留下失效的交接入口。
 output.on("close", () => {
   input.close();
   process.stdin.destroy();
+  // 断开后等不到响应或关闭通知。让主机下一次轮询重新确认占用，不能把断开当成交接成功。
+  for (const task of pending.values()) {
+    clearTimeout(task.timeout);
+    task.reject(disconnected);
+  }
+  pending.clear();
+  for (const finish of closing.values()) {
+    finish("waiting");
+  }
 });

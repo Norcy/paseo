@@ -103,6 +103,38 @@ async function threadEvent(events, method, threadId) {
   }
 }
 
+test("Codex 回复空闲后立即退出，主机能复查占用", { timeout: 5000 }, async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "handoff-"));
+  // 先回显一行确认启动完成。回复空闲前关闭读端，让转接程序查队列时必然遇到断开的管道。
+  const cli = String.raw`
+    const { closeSync, writeSync } = require("node:fs");
+    const lines = require("node:readline").createInterface({ input: process.stdin });
+    lines.on("line", (line) => {
+      const { method, id } = JSON.parse(line);
+      if (method === "thread/read") {
+        closeSync(0);
+        writeSync(1, JSON.stringify({ id, result: { thread: { status: { type: "idle" } } } }) + "\n");
+        process.exit(0);
+      }
+      writeSync(1, line + "\n");
+    });
+  `;
+  const owner = spawn(launcher, [process.execPath, process.execPath, "-e", cli], {
+    env: { HOME: home },
+  });
+  t.after(async () => {
+    owner.kill();
+    await rm(home, { recursive: true, force: true });
+  });
+  owner.stdin.write("{}\n");
+  await once(owner.stdout, "data");
+  const socketPath = join(home, ".paseo", "codex-handoff", owner.pid + ".sock");
+  const exited = once(owner, "close");
+  assert.equal(await requestHandoff(socketPath, randomUUID()), "waiting");
+  assert.deepEqual(await exited, [0, null]);
+  await assert.rejects(stat(socketPath), { code: "ENOENT" });
+});
+
 test("只在当前轮结束后交接指定对话", { timeout: 20000 }, async (t) => {
   const home = await mkdtemp(join(tmpdir(), "handoff-"));
   const children = [];
