@@ -4122,6 +4122,12 @@ export class DaemonClientCore {
     return { archivedAt: result.archivedAt };
   }
 
+  async codexHandoff(target: "agent" | "import", id: string, start: boolean) {
+    return this.sendNamespacedCorrelatedSessionRequest<"agent.codex.handoff.response">({
+      message: { type: "agent.codex.handoff.request", target, id, start },
+    });
+  }
+
   async detachAgent(agentId: string): Promise<void> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.detach.response">({
       message: {

@@ -1,3 +1,6 @@
+import { codexHandoff } from "./codex-handoff.js";
+import { createServer } from "node:http";
+import { once } from "node:events";
 import { CodexSessionImport } from "./codex-import.js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
@@ -933,8 +936,14 @@ class ProviderImportHarness {
     };
   }
 
-  import(input: { providerHandleId: string; cwd?: string; labels?: Record<string, string> }) {
+  import(input: {
+    onlyNew?: boolean;
+    providerHandleId: string;
+    cwd?: string;
+    labels?: Record<string, string>;
+  }) {
     return importProviderSession({
+      onlyNew: input.onlyNew,
       request: {
         requestId: "import-thread",
         provider: "codex",
@@ -1172,3 +1181,61 @@ test("repeated starts share one running host import and listing errors stay visi
   await vi.waitFor(() => expect(importer.get()?.status).toBe("completed"));
   expect(importer.get()?.error).toBe("Codex unavailable");
 });
+
+test("a delayed Codex handoff cannot restore an archived import", async () => {
+  const harness = await ProviderImportHarness.create({ sessionId: "archived" });
+  await harness.seed(
+    makeStoredProviderSession({
+      id: harness.snapshot.id,
+      cwd: harness.snapshot.cwd,
+      sessionId: "archived",
+    }),
+  );
+  await expect(
+    harness.import({ providerHandleId: "archived", cwd: harness.snapshot.cwd, onlyNew: true }),
+  ).rejects.toThrow("already imported");
+  expect(harness.resumeAttempts).toBe(0);
+});
+
+test.skipIf(process.platform === "win32")(
+  "Codex handoff rechecks ownership before release and shares requests across clients",
+  async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "ho-"));
+    const dir = path.join(home, ".paseo", "codex-handoff");
+    mkdirSync(dir, { recursive: true });
+    const methods: string[] = [];
+    const server = createServer((req, res) => {
+      methods.push(req.method!);
+      res.end(req.method === "GET" ? "owned" : "waiting");
+    });
+    server.listen(path.join(dir, "1.sock"));
+    await once(server, "listening");
+    vi.stubEnv("HOME", home);
+    try {
+      const owner = {};
+      const validate = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockRejectedValue(new Error("archived"));
+      const acquire = vi.fn();
+      const call = (start: boolean) => {
+        return codexHandoff(owner, "thread", start, "agent", validate, acquire);
+      };
+      expect(await call(false)).toEqual({ status: "owned" });
+      expect(await call(true)).toEqual({ status: "waiting" });
+      expect(await call(true)).toEqual({ status: "waiting" });
+      await vi.waitFor(
+        async () => {
+          expect(await call(false)).toEqual({ status: "failed", error: "archived" });
+        },
+        { timeout: 3000 },
+      );
+      expect(methods).toEqual(["GET", "POST"]);
+      expect(acquire).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+      server.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  },
+);

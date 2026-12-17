@@ -1,3 +1,4 @@
+import { codexHandoff } from "./agent/codex-handoff.js";
 import { codexSessionImportForHost } from "./agent/codex-import.js";
 import { DiffSession } from "./diff/index.js";
 import { type WorkspaceRuntimeStore } from "./workspace-runtime-store/index.js";
@@ -3908,6 +3909,8 @@ export class Session {
 
   private dispatchProviderMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
+      case "agent.codex.handoff.request":
+        return this.handleCodexHandoff(msg);
       case "agent.codex.import_all.request":
       case "agent.codex.get_import.request":
         return this.handleCodexImportRequest(msg);
@@ -5571,6 +5574,113 @@ export class Session {
           type: "error",
           content: `Failed to resume agent: ${message}`,
         },
+      });
+    }
+  }
+
+  private async handleCodexHandoff(
+    msg: Extract<SessionInboundMessage, { type: "agent.codex.handoff.request" }>,
+  ): Promise<void> {
+    const { id, target, requestId, start } = msg;
+    try {
+      let threadId = id;
+      if (target === "agent") {
+        const record = await this.agentStorage.get(id);
+        if (
+          record?.provider !== "codex" ||
+          record.archivedAt ||
+          record.persistence?.provider !== "codex"
+        ) {
+          this.emit({
+            type: "agent.codex.handoff.response",
+            payload: { requestId, status: "absent" },
+          });
+          return;
+        }
+        threadId = record.persistence.sessionId;
+      } else if (start) {
+        const failed = codexSessionImportForHost(this.agentManager)
+          .get()
+          ?.failures.some((entry) => {
+            return entry.sessionId === id && entry.error.includes("already has an active writer");
+          });
+        if (!failed) {
+          throw new Error("Codex import failure no longer available");
+        }
+      }
+      const validate = async () => {
+        if (target === "import") {
+          const existing = await this.agentStorage.listByProviderSession("codex", threadId, {
+            includePreviousSessions: true,
+          });
+          if (existing.length) {
+            throw new Error("Codex session already imported");
+          }
+          return;
+        }
+        const current = await this.agentStorage.get(id);
+        if (
+          current?.provider !== "codex" ||
+          current.persistence?.provider !== "codex" ||
+          current.persistence.sessionId !== threadId ||
+          current.archivedAt
+        ) {
+          throw new Error("Codex session changed");
+        }
+      };
+      const result = await codexHandoff(
+        this.agentManager,
+        threadId,
+        start,
+        target,
+        validate,
+        async () => {
+          if (target === "import") {
+            const list = await this.agentManager.listImportableSessions({
+              providerFilter: new Set(["codex"]),
+              all: true,
+              limit: Number.MAX_SAFE_INTEGER,
+            });
+            const session = list.sessions.find((entry) => {
+              return entry.providerHandleId === threadId;
+            });
+            if (!session) {
+              throw new Error("Codex session is no longer available");
+            }
+            const { createdWorkspace } = await importProviderSession({
+              request: {
+                provider: "codex",
+                providerHandleId: threadId,
+                cwd: session.cwd,
+                requestId,
+              },
+              onlyNew: true,
+              workspaceProvisioning: this.workspaceProvisioning,
+              agentManager: this.agentManager,
+              agentStorage: this.agentStorage,
+              logger: this.sessionLogger,
+            });
+            if (createdWorkspace) {
+              await this.registerWorkspaceForImportedAgent(createdWorkspace);
+            }
+            return;
+          }
+          await ensureUnarchivedAgentLoaded(id, {
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            logger: this.sessionLogger,
+          });
+          const history = await this.agentManager.reconcileProviderHistory(id);
+          if (history.kind === "diverged" || history.kind === "rewind_open") {
+            throw new Error("Codex history could not be synchronized");
+          }
+        },
+      );
+      this.emit({ type: "agent.codex.handoff.response", payload: { requestId, ...result } });
+    } catch (error) {
+      this.emit({
+        type: "agent.codex.handoff.response",
+        payload: { requestId, status: "failed", error: getErrorMessage(error) },
       });
     }
   }

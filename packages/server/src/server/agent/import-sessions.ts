@@ -76,6 +76,7 @@ export interface ListImportableProviderSessionsResult {
 }
 
 export interface ImportProviderSessionInput {
+  onlyNew?: boolean;
   request: NormalizedImportAgentRequest;
   workspaceProvisioning: Pick<WorkspaceProvisioningService, "runInImportWorkspace">;
   agentManager: ImportSessionAgentManager;
@@ -222,7 +223,8 @@ async function importProviderSessionNow(
     { includePreviousSessions: true },
   );
   const activeRecord = allMatchingRecords.find((record) => !record.archivedAt);
-  if (activeRecord) {
+  // 交接等待期间，其他客户端可能已导入又归档，不能在交接完成时把它恢复。
+  if (activeRecord || (input.onlyNew && allMatchingRecords.length > 0)) {
     throw new Error(`Provider session is already imported: ${providerHandleId}`);
   }
   const archivedRecord = currentRecords.find((record) => record.archivedAt);

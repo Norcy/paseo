@@ -1671,6 +1671,22 @@ export const CodexImportJobSchema = z.object({
 });
 export type CodexImportJob = z.infer<typeof CodexImportJobSchema>;
 
+export const CodexHandoffRequestSchema = z.object({
+  type: z.literal("agent.codex.handoff.request"),
+  requestId: z.string(),
+  target: z.enum(["agent", "import"]),
+  id: z.string().min(1),
+  start: z.boolean(),
+});
+export const CodexHandoffResponseSchema = z.object({
+  type: z.literal("agent.codex.handoff.response"),
+  payload: z.object({
+    requestId: z.string(),
+    status: z.enum(["absent", "owned", "waiting", "ready", "failed"]),
+    error: z.string().optional(),
+  }),
+});
+
 export const CodexImportStartRequestSchema = z.object({
   type: z.literal("agent.codex.import_all.request"),
   requestId: z.string(),
@@ -3906,6 +3922,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   FetchAgentsRequestMessageSchema,
   FetchAgentHistoryRequestMessageSchema,
   FetchRecentProviderSessionsRequestMessageSchema,
+  CodexHandoffRequestSchema,
   CodexImportStartRequestSchema,
   CodexImportStatusRequestSchema,
   FetchWorkspacesRequestMessageSchema,
@@ -4538,6 +4555,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(importSessionSearch): added in v0.8.0, remove gate after 2027-03-02.
         importSessionSearch: z.boolean().optional(),
         codexBulkImport: z.boolean().optional(),
+        codexHandoff: z.boolean().optional(),
         // COMPAT(forgeProviders): added in v0.2.0-beta.1. Drop the gate after
         // 2027-01-17 once the supported daemon floor is >= v0.2.0.
         // Daemon advertises pluggable non-GitHub forge support (the forge registry);
@@ -8404,6 +8422,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   FetchAgentsResponseMessageSchema,
   FetchAgentHistoryResponseMessageSchema,
   FetchRecentProviderSessionsResponseMessageSchema,
+  CodexHandoffResponseSchema,
   CodexImportStartResponseSchema,
   CodexImportStatusResponseSchema,
   FetchWorkspacesResponseMessageSchema,

@@ -1,0 +1,124 @@
+import { readdir } from "node:fs/promises";
+import { request } from "node:http";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+
+type Result = Omit<
+  Extract<SessionOutboundMessage, { type: "agent.codex.handoff.response" }>["payload"],
+  "requestId"
+>;
+const jobs = new WeakMap<object, Map<string, Result>>();
+
+async function desktop(threadId: string, release: boolean): Promise<string> {
+  const dir = join(homedir(), ".paseo", "codex-handoff");
+  const sockets = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") {
+      return [];
+    }
+    throw error;
+  });
+  for (const name of sockets) {
+    if (!/^\d+\.sock$/.test(name)) {
+      continue;
+    }
+    const result = await new Promise<string>((resolve, reject) => {
+      const req = request(
+        {
+          socketPath: join(dir, name),
+          path: "/" + threadId,
+          method: release ? "POST" : "GET",
+          signal: AbortSignal.timeout(40000),
+        },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", (chunk: string) => {
+            body += chunk;
+          });
+          res.on("error", reject);
+          res.on("end", () => {
+            if (res.statusCode === 200) {
+              resolve(body);
+            } else {
+              reject(new Error(body || "Codex handoff failed"));
+            }
+          });
+        },
+      );
+      req.on("error", (error: NodeJS.ErrnoException) => {
+        // 桌面端异常退出可能留下失效的套接字，不能因此跳过后面的活动进程。
+        if (error.code === "ECONNREFUSED" || error.code === "ENOENT") {
+          resolve("absent");
+          return;
+        }
+        reject(error);
+      });
+      req.end();
+    });
+    if (result !== "absent") {
+      return result;
+    }
+  }
+  return "absent";
+}
+
+// 任务归主机所有，断开手机连接不会取消任务。查询不触发释放，重复点击共享同一任务。
+export async function codexHandoff(
+  owner: object,
+  threadId: string,
+  start: boolean,
+  target: "import" | "agent",
+  validate: () => Promise<void>,
+  acquire: () => Promise<void>,
+): Promise<Result> {
+  const active = jobs.get(owner) ?? new Map<string, Result>();
+  jobs.set(owner, active);
+  const previous = active.get(threadId);
+  if (previous?.status === "waiting") {
+    return previous;
+  }
+  if (!start) {
+    if (previous?.status === "failed") {
+      return previous;
+    }
+    if (target === "import") {
+      return previous ?? { status: "absent" };
+    }
+    const state = await desktop(threadId, false);
+    if (state === "owned") {
+      return { status: "owned" };
+    }
+    return active.get(threadId) ?? { status: "absent" };
+  }
+  const job: Result = { status: "waiting" };
+  active.set(threadId, job);
+  async function run(): Promise<void> {
+    for (;;) {
+      // 等待期间原对话可能已归档或切换提供商，先核对再让桌面端放手。
+      await validate();
+      if ((await desktop(threadId, true)) !== "waiting") {
+        break;
+      }
+      await delay(1000);
+    }
+    await validate();
+    await acquire();
+    job.status = "ready";
+  }
+  void run()
+    .catch((error: unknown) => {
+      job.status = "failed";
+      job.error = error instanceof Error ? error.message : String(error);
+    })
+    .finally(() => {
+      // 给重新连接的手机留出查询结果的时间，不永久保留历史申请。
+      setTimeout(() => {
+        if (active.get(threadId) === job) {
+          active.delete(threadId);
+        }
+      }, 300000).unref();
+    });
+  return job;
+}
