@@ -1470,6 +1470,36 @@ describe("one-click Codex import", () => {
     expect(screen.queryByText("A chat open in Codex")).toBeNull();
   });
 
+  it("requests only the selected chat and automatically shows completion", async () => {
+    mockHostFeatures.current.codexBulkImport = true;
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    bulkRuntime.client.startCodexImport.mockReset().mockResolvedValue({
+      ...completed,
+      skipped: 0,
+      failures: [{ sessionId: "target", title: "Busy", error: "already has an active writer" }],
+    });
+    const handoff = bulkRuntime.client.codexHandoff;
+    handoff
+      .mockResolvedValueOnce({ status: "absent" })
+      .mockResolvedValueOnce({ status: "waiting" })
+      .mockResolvedValueOnce({ status: "ready" });
+    render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show failure reasons" }));
+    await waitFor(() => {
+      expect(handoff).toHaveBeenCalledWith("import", "target", false);
+    });
+    expect(handoff).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Release and take over" }));
+    await screen.findByText("Waiting for Codex to finish…");
+    expect(handoff).toHaveBeenCalledWith("import", "target", true);
+    fireEvent.click(screen.getByRole("button", { name: "Hide failure reasons" }));
+    await screen.findByText("Import finished", {}, { timeout: 3000 });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByText("Imported").parentElement?.textContent).toBe("3Imported");
+    expect(handoff).toHaveBeenLastCalledWith("import", "target", false);
+  });
+
   it("refreshes an existing chat after returning without submitting a second handoff", async () => {
     mockHostFeatures.current.codexHandoff = true;
     bulkRuntime.connected = true;

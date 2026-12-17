@@ -6,6 +6,7 @@ import ChevronUp from "lucide-react-native/icons/chevron-up";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { CodexImportJob } from "@getpaseo/protocol/messages";
+import { CodexHandoff } from "./codex-handoff";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -29,7 +30,7 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
   const [job, setJob] = useState<CodexImportJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const [showFailures, setShowFailures] = useState(false);
+  const [showFailures, setShowFailures] = useState<boolean | null>(null);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -41,7 +42,7 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
   const start = useCallback(async () => {
     if (!client) return;
     setStarting(true);
-    setShowFailures(false);
+    setShowFailures(null);
     setError(null);
     try {
       const next = await client.startCodexImport();
@@ -90,6 +91,20 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
       return !visible;
     });
   }, []);
+  const markImported = useCallback((id: string) => {
+    setJob((current) => {
+      if (!current) {
+        return current;
+      }
+      const failures = current.failures.filter((entry) => {
+        return entry.sessionId !== id;
+      });
+      if (failures.length === current.failures.length) {
+        return current;
+      }
+      return { ...current, imported: current.imported + 1, failures };
+    });
+  }, []);
   const failed = error ?? job?.error;
   const canRetry =
     connected &&
@@ -126,6 +141,8 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
       ) : null}
       {connected && supported ? (
         <CodexImportProgress
+          serverId={serverId}
+          onImported={markImported}
           job={starting ? null : job}
           error={starting ? null : failed}
           showFailures={showFailures}
@@ -137,14 +154,18 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
 }
 
 function CodexImportProgress({
+  serverId,
+  onImported,
   job,
   error,
   showFailures,
   onToggleFailures,
 }: {
+  serverId: string;
+  onImported: (id: string) => void;
   job: CodexImportJob | null;
   error?: string | null;
-  showFailures: boolean;
+  showFailures: boolean | null;
   onToggleFailures: () => void;
 }) {
   const { t } = useTranslation();
@@ -154,6 +175,8 @@ function CodexImportProgress({
   if (job?.status === "completed") {
     return (
       <CodexImportSummary
+        serverId={serverId}
+        onImported={onImported}
         job={job}
         showFailures={showFailures}
         onToggleFailures={onToggleFailures}
@@ -184,16 +207,21 @@ function CodexImportProgress({
 }
 
 function CodexImportSummary({
+  serverId,
+  onImported,
   job,
   showFailures,
   onToggleFailures,
 }: {
+  serverId: string;
+  onImported: (id: string) => void;
   job: CodexImportJob;
-  showFailures: boolean;
+  showFailures: boolean | null;
   onToggleFailures: () => void;
 }) {
   const { t } = useTranslation();
   const { failures } = job;
+  const supported = useHostFeature(serverId, "codexHandoff");
 
   return (
     <>
@@ -226,8 +254,9 @@ function CodexImportSummary({
           {showFailures ? t("importSession.bulk.hideDetails") : t("importSession.bulk.showDetails")}
         </Button>
       ) : null}
-      {showFailures ? (
-        <View style={styles.details}>
+      {/* 收起详情时保留交接查询，成功后仍需更新统计和重试按钮。 */}
+      {showFailures || (supported && showFailures === false) ? (
+        <View style={showFailures ? styles.details : styles.hidden}>
           {failures.map((failure, index) => {
             let reason = failure.error;
             if (reason.includes("already has an active writer")) {
@@ -243,7 +272,17 @@ function CodexImportSummary({
                 <Text style={styles.failureTitle} numberOfLines={2}>
                   {failure.title}
                 </Text>
-                <Text style={styles.hint}>{reason}</Text>
+                {supported && failure.error.includes("already has an active writer") ? (
+                  <CodexHandoff
+                    serverId={serverId}
+                    target="import"
+                    id={failure.sessionId}
+                    onReady={onImported}
+                    occupied
+                  />
+                ) : (
+                  <Text style={styles.hint}>{reason}</Text>
+                )}
               </View>
             );
           })}
@@ -289,6 +328,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   detailsButton: { alignSelf: "flex-start", marginLeft: -theme.spacing[2] },
+  hidden: { display: "none" },
   details: { gap: theme.spacing[3] },
   failure: { gap: theme.spacing[1] },
   failureDivider: {
