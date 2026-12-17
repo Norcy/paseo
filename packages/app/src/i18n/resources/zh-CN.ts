@@ -507,6 +507,8 @@ export const zhCN: TranslationResources = {
       occupied: "Codex 占用中",
       handoff: "解除占用",
       waiting: "等待 Codex 完成…",
+      acquiring: "正在接手…",
+      syncing: "正在同步历史记录…",
       unavailable: "Codex 仍在占用，请检查桌面端转接程序。",
       activeWriter: "此对话正在 Codex 中使用。关闭该对话后再重试。",
       directoryUnavailable: "对话原来的工作目录不可用。恢复该目录后再重试。",

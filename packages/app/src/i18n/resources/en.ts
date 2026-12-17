@@ -506,6 +506,8 @@ export const en = {
       occupied: "Open in Codex",
       handoff: "Release and take over",
       waiting: "Waiting for Codex to finish…",
+      acquiring: "Taking over…",
+      syncing: "Syncing history…",
       unavailable: "Codex is still in use. Check the desktop connection.",
       activeWriter: "This chat is open in Codex. Close it there and retry.",
       directoryUnavailable: "The chat’s working directory is unavailable. Restore it and retry.",

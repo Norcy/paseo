@@ -103,7 +103,7 @@ export function CodexHandoff({
             return previous === "absent" ? "absent" : "failed";
           });
         } else {
-          setStatus(result.status);
+          setStatus(result.phase ?? result.status);
         }
         setError(
           result.error?.includes("already has an active writer")
@@ -149,7 +149,17 @@ export function CodexHandoff({
   if (!occupied && status === "absent") {
     return null;
   }
-  const waiting = status === "waiting";
+  const waiting = status === "waiting" || status === "acquiring" || status === "syncing";
+  let label = t("importSession.bulk.handoff");
+  if (status === "waiting") {
+    label = t("importSession.bulk.waiting");
+  }
+  if (status === "acquiring") {
+    label = t("importSession.bulk.acquiring");
+  }
+  if (status === "syncing") {
+    label = t("importSession.bulk.syncing");
+  }
   return (
     <>
       {!waiting && !error ? (
@@ -157,7 +167,7 @@ export function CodexHandoff({
       ) : null}
       {error ? <Alert variant="error" description={error} /> : null}
       <Button variant="secondary" disabled={waiting} onPress={start}>
-        {waiting ? t("importSession.bulk.waiting") : t("importSession.bulk.handoff")}
+        {label}
       </Button>
     </>
   );

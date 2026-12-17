@@ -1535,9 +1535,13 @@ describe("one-click Codex import", () => {
     const conflict = "Failed to resume Codex thread: thread already has an active writer";
     panel.rerender(composer(conflict));
     expect(screen.queryByText(conflict)).toBeNull();
-    handoff.mockResolvedValueOnce({ status: "waiting" }).mockResolvedValue({ status: "ready" });
+    handoff
+      .mockResolvedValueOnce({ status: "waiting", phase: "acquiring" })
+      .mockResolvedValueOnce({ status: "waiting", phase: "syncing" })
+      .mockResolvedValue({ status: "ready" });
     fireEvent.click(screen.getByRole("button", { name: "Release and take over" }));
-    await screen.findByText("Waiting for Codex to finish…");
+    await screen.findByText("Taking over…");
+    await screen.findByText("Syncing history…", {}, { timeout: 2500 });
     expect(clearError).not.toHaveBeenCalled();
     await waitFor(
       () => {
@@ -1552,7 +1556,7 @@ describe("one-click Codex import", () => {
       }),
     ).toEqual([["agent", "existing", true]]);
     expect(screen.queryByRole("button")).toBeNull();
-    expect(handoff).toHaveBeenCalledTimes(3);
+    expect(handoff).toHaveBeenCalledTimes(4);
     panel.rerender(composer(conflict));
     expect(screen.getByRole("button", { name: "Release and take over" })).toBeTruthy();
     panel.rerender(composer("Other error"));
