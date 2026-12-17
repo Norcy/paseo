@@ -5710,12 +5710,20 @@ export class Session {
           throw new Error(result.providerErrors.map((entry) => entry.message).join("\n"));
         return result.sessions.filter((session) => !isMetadataGenerationSession(session));
       },
-      isImported: async (sessionId) =>
-        (await this.agentStorage.listByProviderSession("codex", sessionId)).length > 0,
+      isImported: async (sessionId) => {
+        return (
+          (
+            await this.agentStorage.listByProviderSession("codex", sessionId, {
+              includePreviousSessions: true,
+            })
+          ).length > 0
+        );
+      },
       import: async (session) => {
         if (!(await stat(session.cwd)).isDirectory())
           throw new Error(`Not a directory: ${session.cwd}`);
         const { snapshot, createdWorkspace } = await importProviderSession({
+          onlyNew: true,
           request: {
             provider: "codex",
             providerHandleId: session.providerHandleId,
