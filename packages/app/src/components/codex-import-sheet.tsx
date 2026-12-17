@@ -201,6 +201,18 @@ function CodexImportProgress({
           <View style={[styles.progressFill, { width: `${(done / total) * 100}%` }]} />
         </View>
       ) : null}
+      {job?.waiting?.length ? (
+        <>
+          <Text style={styles.status}>{t("importSession.bulk.waiting")}</Text>
+          {job.waiting.map(({ sessionId, title }) => {
+            return (
+              <Text key={sessionId} style={styles.hint} numberOfLines={2}>
+                {title}
+              </Text>
+            );
+          })}
+        </>
+      ) : null}
       <Text style={styles.hint}>{t("importSession.bulk.background")}</Text>
     </>
   );

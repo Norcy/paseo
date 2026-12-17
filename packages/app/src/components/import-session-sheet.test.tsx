@@ -1423,10 +1423,13 @@ describe("one-click Codex import", () => {
       total: 3,
       imported: 0,
       skipped: 0,
+      waiting: [{ sessionId: "busy", title: "Active thread" }],
     });
     bulkRuntime.client.getCodexImport.mockResolvedValue({ job: completed });
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
     await screen.findByText("Importing 0 / 3");
+    await screen.findByText("Waiting for Codex to finish…");
+    await screen.findByText("Active thread");
     await screen.findByText("Import finished", {}, { timeout: 3000 });
   });
 
