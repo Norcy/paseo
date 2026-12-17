@@ -10344,6 +10344,40 @@ test("lets idle cleanup release a Codex session after the app-server exits", asy
   }
 });
 
+test("reconnects to the saved Codex thread when handoff retries history after process exit", async () => {
+  const first = createFakeCodexAppServer();
+  const replacement = createFakeCodexAppServer();
+  let child = first.child;
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    { sessionId: "thread-1" },
+    createTestLogger(),
+    async () => {
+      return child;
+    },
+  );
+  try {
+    await session.connect();
+    first.disconnect();
+    child = replacement.child;
+    await expect
+      .poll(() => {
+        return (session as unknown as CodexTestSession).connectionState;
+      })
+      .toBe("disconnected");
+    await Array.fromAsync(session.streamHistory());
+    expect(replacement.requests()).toContainEqual(
+      expect.objectContaining({
+        method: "thread/resume",
+        params: expect.objectContaining({ threadId: "thread-1" }),
+      }),
+    );
+    replacement.assertNoErrors();
+  } finally {
+    await session.close();
+  }
+});
+
 test("retains a disconnected Codex session while it reconnects", async () => {
   const initialize = deferred<{ userAgent: string }>();
   const first = createFakeCodexAppServer();

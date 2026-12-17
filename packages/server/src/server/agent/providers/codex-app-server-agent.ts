@@ -5349,6 +5349,15 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+    // 交接重试会复用原会话。进程退出后，读已保存的线程前必须先恢复连接，否则会再次访问已关闭的客户端。
+    if (
+      !this.stagedHistory &&
+      !this.closed &&
+      this.connectionState === "disconnected" &&
+      this.savedCurrentThreadId()
+    ) {
+      await this.connect();
+    }
     const history = this.stagedHistory ?? (await this.readThreadHistory(this.client));
     this.stagedHistory = null;
     for (const event of history.providerSubagentEvents) {
