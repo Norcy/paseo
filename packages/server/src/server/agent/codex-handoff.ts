@@ -16,6 +16,16 @@ export function isCodexHandoffPending(owner: object, threadId: string): boolean 
   return jobs.get(owner)?.get(threadId)?.status === "waiting";
 }
 
+export async function assertCodexArchiveAllowed(owner: object, threadId: string): Promise<void> {
+  if (isCodexHandoffPending(owner, threadId)) {
+    throw new Error("正在接手这条对话，请在接手完成后归档");
+  }
+  const state = await desktop(threadId, false);
+  if (state !== "absent" || isCodexHandoffPending(owner, threadId)) {
+    throw new Error("Codex 正在占用这条对话，请先在对话中解除占用");
+  }
+}
+
 async function desktop(threadId: string, release: boolean): Promise<string> {
   const dir = join(homedir(), ".paseo", "codex-handoff");
   const sockets = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
@@ -46,6 +56,9 @@ async function desktop(threadId: string, release: boolean): Promise<string> {
           res.on("end", () => {
             if (res.statusCode === 200) {
               resolve(body);
+            } else if (res.statusCode === 500 && body === `thread not loaded: ${threadId}`) {
+              // 桌面端还没读过的新对话可能没有落盘，thread/read 会直接报未加载，此时该进程没有占用。
+              resolve("absent");
             } else {
               reject(new Error(body || "Codex handoff failed"));
             }

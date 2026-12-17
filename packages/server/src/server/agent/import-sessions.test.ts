@@ -1,4 +1,4 @@
-import { codexHandoff, isCodexHandoffPending } from "./codex-handoff.js";
+import { assertCodexArchiveAllowed, codexHandoff, isCodexHandoffPending } from "./codex-handoff.js";
 import { createServer } from "node:http";
 import { once } from "node:events";
 import { CodexSessionImport } from "./codex-import.js";
@@ -1256,6 +1256,10 @@ test.skipIf(process.platform === "win32")(
     const methods: string[] = [];
     const server = createServer((req, res) => {
       methods.push(req.method!);
+      if (req.url === "/new") {
+        res.writeHead(500).end("thread not loaded: new");
+        return;
+      }
       res.end(req.method === "GET" ? "owned" : "waiting");
     });
     server.listen(path.join(dir, "1.sock"));
@@ -1272,7 +1276,10 @@ test.skipIf(process.platform === "win32")(
         return codexHandoff(owner, "thread", start, "agent", validate, acquire, createTestLogger());
       };
       expect(await call(false)).toEqual({ status: "owned" });
+      await expect(assertCodexArchiveAllowed(owner, "thread")).rejects.toThrow("解除占用");
+      await assertCodexArchiveAllowed(owner, "new");
       expect(await call(true)).toEqual({ status: "waiting" });
+      await expect(assertCodexArchiveAllowed(owner, "thread")).rejects.toThrow("正在接手");
       expect(await call(true)).toEqual({ status: "waiting" });
       await vi.waitFor(
         async () => {
@@ -1280,7 +1287,7 @@ test.skipIf(process.platform === "win32")(
         },
         { timeout: 3000 },
       );
-      expect(methods).toEqual(["GET", "POST"]);
+      expect(methods).toEqual(["GET", "GET", "GET", "POST"]);
       expect(acquire).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();

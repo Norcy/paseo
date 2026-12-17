@@ -1,4 +1,4 @@
-import { isCodexHandoffPending } from "./codex-handoff.js";
+import { assertCodexArchiveAllowed, isCodexHandoffPending } from "./codex-handoff.js";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -3635,7 +3635,13 @@ export class AgentManager {
 
   async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, undefined, async () => {
-      if (this.getAgent(agentId)) {
+      // 归档会先写入本地，之后才通知 Codex。必须在取消任务和写入前检查，包括已经释放运行进程的对话。
+      const agent = this.getAgent(agentId);
+      const record = agent ?? (await this.registry?.get(agentId));
+      if (record?.provider === "codex" && record.persistence?.provider === "codex") {
+        await assertCodexArchiveAllowed(this, record.persistence.sessionId);
+      }
+      if (agent) {
         if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
         await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
       }
