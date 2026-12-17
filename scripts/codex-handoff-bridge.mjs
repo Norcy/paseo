@@ -34,9 +34,24 @@ function request(method, threadId) {
   });
 }
 
+let desktopOptedOutOfClosed = false;
 const input = createInterface({ input: process.stdin });
 input.on("line", (line) => {
   const msg = JSON.parse(line);
+  // 桌面端在初始化时屏蔽 thread/closed，转接程序却需要它确认写入权已释放。
+  // 只为转接程序订阅这一项，输出时仍按桌面端原来的选择过滤。
+  if (msg.method === "initialize") {
+    const capabilities = msg.params?.capabilities;
+    if (capabilities?.optOutNotificationMethods?.includes("thread/closed")) {
+      desktopOptedOutOfClosed = true;
+      capabilities.optOutNotificationMethods = capabilities.optOutNotificationMethods.filter(
+        (method) => {
+          return method !== "thread/closed";
+        },
+      );
+      line = JSON.stringify(msg);
+    }
+  }
   const threadId = msg.params?.threadId;
   if (
     threadId &&
@@ -97,6 +112,9 @@ output.on("line", (line) => {
   if (msg.method === "thread/closed") {
     revisions.delete(msg.params.threadId);
     closing.get(msg.params.threadId)?.();
+    if (desktopOptedOutOfClosed) {
+      return;
+    }
   }
   if (!process.stdout.write(line + "\n")) {
     output.pause();

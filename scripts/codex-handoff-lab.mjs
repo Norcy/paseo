@@ -60,11 +60,11 @@ function rpc(child) {
   return { request, send, events };
 }
 
-async function connect(child) {
+async function connect(child, optOutNotificationMethods = []) {
   const client = rpc(child);
   await client.request("initialize", {
     clientInfo: { name: "handoff_lab", version: "1" },
-    capabilities: { experimentalApi: true },
+    capabilities: { experimentalApi: true, optOutNotificationMethods },
   });
   client.send({ method: "initialized" });
   return client;
@@ -173,7 +173,11 @@ wire_api="responses"
   );
   const owner = startServer(home, children, true);
   const socket = join(home, ".paseo", "codex-handoff", owner.pid + ".sock");
-  const a = await connect(owner);
+  const a = await connect(owner, ["thread/closed", "turn/diff/updated"]);
+  const closed = [];
+  a.events.on("thread/closed", (msg) => {
+    closed.push(msg.params.threadId);
+  });
   const b = await connect(startServer(home, children, false));
   const start = async () => {
     const { thread } = await a.request("thread/start", {
@@ -229,4 +233,5 @@ wire_api="responses"
   gate.emit("finish-other");
   await otherTurn;
   assert.equal((await handoff(socket, b, other, gate)).thread.id, other);
+  assert.deepEqual(closed, []);
 });
