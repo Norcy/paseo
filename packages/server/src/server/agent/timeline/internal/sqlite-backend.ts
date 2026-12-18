@@ -634,6 +634,16 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
     record.active_count,
     record.active_segment_start_seq,
   )!.id;
+  writeProjection(sql, record, rows);
+  return record;
+}
+
+function writeProjection(
+  sql: WriteSql,
+  record: ScopeRecord,
+  rows: readonly ProjectedTimelineRow[],
+): void {
+  const activeSegmentStartSeq = record.active_segment_start_seq;
   const liveIdentityAt = new Map<string, number>();
   for (const row of rows) {
     const identity = timelineItemIdentity(row.item);
@@ -658,7 +668,6 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
     insertSourceRange(sql, record.id, range.startSeq, range.endSeq, range.rowSeqStart);
   }
   saveScopeCounters(sql, record);
-  return record;
 }
 
 /** Folds one source row into the stored projection, mirroring `TimelineProjection.append`. */
