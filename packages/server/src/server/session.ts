@@ -5967,6 +5967,10 @@ export class Session {
         logger: this.sessionLogger,
       });
     }
+    // 首次加载可写 Codex 连接时已读完历史，重复读取还会重新加载全部子会话。
+    if (snapshot.codexHistory) {
+      return { snapshot, reconciled: snapshot.codexHistory };
+    }
     const reconciled = historyPresent
       ? await this.agentManager.reconcileProviderHistory(agentId)
       : null;
