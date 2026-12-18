@@ -754,6 +754,8 @@ interface ManagedAgentBase {
    * Kept as `lastError` and an error lifecycle through the turn's end; the next run clears it.
    */
   historySaveError?: string;
+  // 仅属于本次可写连接。刷新和手机查询复用本次核对结果，不把历史冲突混入运行错误。
+  codexHistory?: ProviderHistoryReconcile;
   attention: AttentionState;
   foregroundTurnWaiters: Set<ForegroundTurnWaiter>;
   finalizedForegroundTurnIds: Set<string>;
@@ -3357,6 +3359,9 @@ export class AgentManager {
         agent.provider,
         agent.session,
       );
+      if (agent.provider === "codex") {
+        agent.codexHistory = result.kind === "diverged" ? result : undefined;
+      }
       if (agent.provider === "codex" && result.kind === "provider_switch_open") {
         throw new Error("Provider switch is still pending");
       }
@@ -6587,6 +6592,9 @@ export class AgentManager {
       });
 
       this.assertAcceptingAgentRegistrations();
+      if ("codexHistory" in timelineInit) {
+        managed.codexHistory = timelineInit.codexHistory;
+      }
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       // The agent now runs this launch, so its plugin open describes the running session.
@@ -6728,23 +6736,30 @@ export class AgentManager {
     threadId: string,
     session: AgentSession,
     stored: TimelineHead,
-  ): Promise<{ kind: "kept" } | { kind: "imported"; subagents: ProviderSubagentStreamEvent[] }> {
+  ) {
     if (
       this.historySessions.has(session) ||
       isCodexHandoffPending(this, threadId) ||
       stored.rewind ||
       stored.providerSwitch
     ) {
-      return { kind: "kept" };
+      return { kind: "kept" } as const;
     }
     const { history, result } = await this.reconcileSessionHistory(agentId, "codex", session);
     if (result.kind === "unpublished") {
       throw result.error;
     }
     if (result.kind === "appended") {
-      return { kind: "imported", subagents: history.subagents };
+      return {
+        kind: "imported",
+        subagents: history.subagents,
+        codexHistory: { kind: "appended" },
+      } as const;
     }
-    return { kind: "kept" };
+    if (result.kind === "diverged" || result.kind === "unchanged") {
+      return { kind: "kept", codexHistory: result } as const;
+    }
+    return { kind: "kept" } as const;
   }
 
   /** Initializes or preserves the agent timeline before registration. */
@@ -6764,8 +6779,13 @@ export class AgentManager {
       | undefined;
   }): Promise<
     | { kind: "created" }
-    | { kind: "kept" }
-    | { kind: "imported"; subagents: ProviderSubagentStreamEvent[]; sessionMetrics?: AgentMetric[] }
+    | { kind: "kept"; codexHistory?: ProviderHistoryReconcile }
+    | {
+        kind: "imported";
+        codexHistory?: ProviderHistoryReconcile;
+        subagents: ProviderSubagentStreamEvent[];
+        sessionMetrics?: AgentMetric[];
+      }
   > {
     const { agentId, session, now, inMemory, options } = params;
     const scope: TimelineScope = { agentId };

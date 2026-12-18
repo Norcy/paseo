@@ -1184,7 +1184,11 @@ test("resuming retries the history import after a stream failure and imports it 
       yield {
         type: "timeline",
         provider: "codex",
-        item: { type: "user_message", text: "hello", messageId: "provider-1" },
+        item: {
+          type: "user_message",
+          text: attempts === 4 ? "changed" : "hello",
+          messageId: "provider-1",
+        },
       };
       if (attempts === 1) throw new Error("history interrupted");
       yield {
@@ -1227,6 +1231,10 @@ test("resuming retries the history import after a stream failure and imports it 
       { type: "user_message", text: "hello", messageId: "provider-1" },
       { type: "assistant_message", text: "provider history" },
     ]);
+    await manager.closeAgent(agent.id);
+    const reopened = await manager.resumeAgentFromPersistence(handle, { cwd: workdir }, agent.id);
+    expect(reopened.codexHistory?.kind).toBe("diverged");
+    expect((await manager.getTimeline(agent.id))[0]).toMatchObject({ text: "hello" });
   } finally {
     await manager.closeAgent("00000000-0000-4000-8000-000000000120").catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });

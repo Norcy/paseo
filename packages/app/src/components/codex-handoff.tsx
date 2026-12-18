@@ -155,6 +155,15 @@ export function CodexHandoff({
     },
     [client, available, target, id, onReady, t],
   );
+  // 打开对话时可能还没有恢复可写连接。首次发送触发恢复后再查一次，让历史冲突在当前页面可见。
+  const wasRunning = useRef(running);
+  useEffect(() => {
+    const started = running && !wasRunning.current;
+    wasRunning.current = running;
+    if (started && status === "absent" && !occupied) {
+      void check(false);
+    }
+  }, [running, status, occupied, check]);
   const start = useCallback(() => {
     void check(true);
   }, [check]);

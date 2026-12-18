@@ -1601,6 +1601,29 @@ describe("one-click Codex import", () => {
     expect(screen.queryByText("Timed out waiting for Codex to close the thread")).toBeNull();
   });
 
+  it("首次发送恢复连接时显示历史冲突", async () => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    const handoff = bulkRuntime.client.codexHandoff
+      .mockReset()
+      .mockResolvedValueOnce({ status: "absent" })
+      .mockResolvedValueOnce({ status: "failed", phase: "syncing" });
+    const chat = {
+      serverId: "server-1",
+      id: "existing",
+      target: "agent" as const,
+      occupied: false,
+      onReady: vi.fn(),
+    };
+    const panel = render(<CodexHandoff {...chat} running={false} />);
+    await waitFor(() => {
+      expect(handoff).toHaveBeenCalledTimes(1);
+    });
+    panel.rerender(<CodexHandoff {...chat} running />);
+    expect(await screen.findByRole("button", { name: "Retry history sync" })).toBeTruthy();
+    expect(handoff).toHaveBeenLastCalledWith("agent", "existing", false);
+  });
+
   it.each([true, false])("首次接手进入同步后查询超时只能重试同步，重连 %s", async (reconnect) => {
     mockHostFeatures.current.codexHandoff = true;
     bulkRuntime.connected = true;

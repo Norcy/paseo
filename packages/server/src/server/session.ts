@@ -5691,6 +5691,23 @@ export class Session {
           : undefined,
         msg.syncOnly,
       );
+      if (
+        target === "agent" &&
+        !start &&
+        (result.status === "absent" || result.status === "ready") &&
+        this.agentManager.getAgent(id)?.codexHistory?.kind === "diverged"
+      ) {
+        this.emit({
+          type: "agent.codex.handoff.response",
+          payload: {
+            requestId,
+            status: "failed",
+            phase: "syncing",
+            error: "Codex history differs from the saved conversation",
+          },
+        });
+        return;
+      }
       this.emit({ type: "agent.codex.handoff.response", payload: { requestId, ...result } });
     } catch (error) {
       this.emit({
