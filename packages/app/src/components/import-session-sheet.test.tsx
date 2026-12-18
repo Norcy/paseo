@@ -1601,6 +1601,45 @@ describe("one-click Codex import", () => {
     expect(screen.queryByText("Timed out waiting for Codex to close the thread")).toBeNull();
   });
 
+  it.each([true, false])("首次接手进入同步后查询超时只能重试同步，重连 %s", async (reconnect) => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    const handoff = bulkRuntime.client.codexHandoff
+      .mockReset()
+      .mockResolvedValueOnce({ status: "owned" })
+      .mockResolvedValueOnce({ status: "waiting", phase: "syncing" })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ status: "ready" });
+    const onReady = vi.fn();
+    const chat = () => {
+      return (
+        <CodexHandoff
+          serverId="server-1"
+          id="existing"
+          target="agent"
+          occupied={false}
+          onReady={onReady}
+        />
+      );
+    };
+    const panel = render(chat());
+    fireEvent.click(await screen.findByRole("button", { name: "Release and take over" }));
+    await screen.findByText("Syncing history…");
+    if (reconnect) {
+      bulkRuntime.connected = false;
+      panel.rerender(chat());
+      bulkRuntime.connected = true;
+      panel.rerender(chat());
+    }
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Retry history sync" }, { timeout: 2500 }),
+    );
+    expect(handoff).toHaveBeenLastCalledWith("agent", "existing", true, true);
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("已接手但历史同步失败时只提示重试同步", async () => {
     mockHostFeatures.current.codexHandoff = true;
     bulkRuntime.connected = true;

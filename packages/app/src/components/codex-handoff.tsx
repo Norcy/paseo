@@ -81,20 +81,23 @@ export function CodexHandoff({
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useHostFeature(serverId, "codexHandoff");
+  // 重连会取消原轮询。主机已进入同步后，查询超时也不能让下一次点击重新释放对话。
+  const syncing = useRef(false);
+  const available = connected && supported;
   const generation = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const [status, setStatus] = useState("absent");
   const [error, setError] = useState("");
   const check = useCallback(
-    async function poll(submit: boolean, syncOnly = false) {
-      if (!client || !connected || !supported) {
+    async function poll(submit: boolean) {
+      if (!client || !available) {
         return;
       }
       function failed(cause?: unknown) {
         if (cause !== undefined) {
           setError(cause instanceof Error ? cause.message : String(cause));
         }
-        if (syncOnly) {
+        if (syncing.current) {
           setStatus("syncFailed");
           return;
         }
@@ -109,14 +112,20 @@ export function CodexHandoff({
         setStatus("waiting");
       }
       try {
-        const result = syncOnly
+        const result = syncing.current
           ? await client.codexHandoff(target, id, submit, true)
           : await client.codexHandoff(target, id, submit);
         if (attempt !== generation.current) {
           return;
         }
+        if (result.phase === "syncing") {
+          syncing.current = true;
+        }
+        if (["ready", "owned", "absent"].includes(result.status)) {
+          syncing.current = false;
+        }
         // 普通对话首次查询失败不代表被占用，只有已知占用或申请过才显示解除按钮。
-        if (result.status === "failed" && result.phase === "syncing") {
+        if (result.status === "failed" && syncing.current) {
           setStatus("syncFailed");
           setError(t("importSession.bulk.syncFailed"));
           return;
@@ -133,7 +142,7 @@ export function CodexHandoff({
         );
         if (result.status === "waiting") {
           timer.current = setTimeout(() => {
-            void poll(false, syncOnly);
+            void poll(false);
           }, 1000);
         } else if (result.status === "ready") {
           onReady(id);
@@ -144,11 +153,11 @@ export function CodexHandoff({
         }
       }
     },
-    [client, connected, supported, target, id, onReady, t],
+    [client, available, target, id, onReady, t],
   );
   const start = useCallback(() => {
-    void check(true, status === "syncFailed");
-  }, [check, status]);
+    void check(true);
+  }, [check]);
   const stop = useCallback(() => {
     generation.current++;
     clearTimeout(timer.current);
@@ -168,7 +177,7 @@ export function CodexHandoff({
       setStatus("ready");
     }
   }, [running, sendFailure, status, occupied]);
-  if (!supported || !connected || !client) {
+  if (!available || !client) {
     return sendFailure ?? null;
   }
   // 上次交接成功后桌面端可能再次占用。新发送失败时仍应允许重新申请。
