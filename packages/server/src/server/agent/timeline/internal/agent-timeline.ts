@@ -1,3 +1,4 @@
+import { buildSourceRow } from "./source-row.js";
 import { randomUUID } from "node:crypto";
 import type {
   AgentMetric,
@@ -11,7 +12,11 @@ import type {
   AgentTimelineFetchResult,
   AgentTimelineRow,
 } from "../../agent-timeline-store-types.js";
-import type { ProjectedTimelineRow, TimelineRetirement } from "../../timeline-projection.js";
+import {
+  TimelineProjection,
+  type ProjectedTimelineRow,
+  type TimelineRetirement,
+} from "../../timeline-projection.js";
 import type { ProviderSubagentDescriptor } from "../../provider-subagents/store.js";
 import type {
   AgentTimelineBackend,
@@ -256,28 +261,62 @@ export class AgentTimeline {
     });
   }
 
-  /**
-   * Appends what the provider's history has after the owned history, which is never changed. When
-   * the histories differ in any compared content the result is `diverged` and nothing is written;
-   * see `planProviderHistory` for what is compared and what continuation is supported.
-   */
+  // 普通续聊只追加新轮次。Codex 交接允许在确认已有提问完整、有序后补齐中间缺口。
   reconcileProviderHistory(
     scope: TimelineScope,
     entries: readonly TimelineEntry[],
-    options?: { publish?: (commits: TimelineCommit[]) => void },
+    options?: { codex?: boolean; publish?: (commits: TimelineCommit[]) => void },
   ): Promise<TimelineReconcileResult> {
     return this.run(scope, async () => {
       const head = await this.requireHead(scope);
       if (head.rewind) return { kind: "rewind_open" };
       if (head.providerSwitch) return { kind: "provider_switch_open" };
+      const backend = this.backendFor(scope);
+      const rows = await backend.readRows(scope);
       const plan = planProviderHistory({
-        rows: await this.backendFor(scope).readRows(scope),
+        rows,
+        codex: options?.codex,
+        retiredIds:
+          options?.codex && head.retirementCount ? backend.retiredPromptIds?.(scope) : undefined,
         prompts: await this.prompts(scope),
         provider: entries.map(providerHistoryEntry),
         activeSegmentStartSeq: head.activeSegmentStartSeq,
       });
-      if (plan.kind !== "append") return plan;
-      const commits = await this.commit(scope, plan.entries);
+      let commits: TimelineCommit[];
+      if (plan.kind === "backfill") {
+        const conflict = {
+          kind: "diverged",
+          reason: "Cannot safely insert Codex history",
+        } as const;
+        if (!backend.backfill) {
+          return conflict;
+        }
+        const repair = insertCodexTurns(rows, head, plan.gaps);
+        if (!repair) {
+          return conflict;
+        }
+        const { repaired, offset } = repair;
+        const updated = await backend.backfill(
+          scope,
+          repaired,
+          plan.gaps[0].before,
+          head.seq + 1 + offset,
+        );
+        if (!updated) {
+          return conflict;
+        }
+        this.track(scope, updated);
+        commits = [
+          {
+            row: repaired[repaired.length - 1],
+            epoch: updated.epoch,
+            retirementCount: updated.retirementCount,
+          },
+        ];
+      } else {
+        if (plan.kind !== "append") return plan;
+        commits = await this.commit(scope, plan.entries);
+      }
       const failure = publishCommitted(options?.publish, commits);
       return failure
         ? { kind: "unpublished", commits, error: failure.error }
@@ -753,6 +792,49 @@ function settledOperation(): void {}
 
 function boundEntry(entry: TimelineEntry): TimelineEntry {
   return { ...entry, item: limitAgentTimelineItemContent(entry.item) };
+}
+
+// 已显示的一行可能覆盖多个流式片段。只在完整跨度之间插入，原行的序号和所有片段位置一起顺移。
+function insertCodexTurns(
+  rows: ProjectedTimelineRow[],
+  head: TimelineHead,
+  gaps: { before: number; entries: TimelineEntry[] }[],
+) {
+  const repaired: ProjectedTimelineRow[] = [];
+  let offset = 0;
+  let cursor = 0;
+  let end = 0;
+  const timestamp = new Date().toISOString();
+  for (const gap of [...gaps, { before: Infinity, entries: [] }]) {
+    while (cursor < rows.length && rows[cursor].seqStart < gap.before) {
+      const row = rows[cursor++];
+      end = Math.max(end, row.seqEnd);
+      repaired.push({
+        ...row,
+        seq: row.seq + offset,
+        seqStart: row.seqStart + offset,
+        seqEnd: row.seqEnd + offset,
+        sourceSeqRanges: row.sourceSeqRanges.map((range) => {
+          return { startSeq: range.startSeq + offset, endSeq: range.endSeq + offset };
+        }),
+      });
+    }
+    if (end >= gap.before) {
+      return null;
+    }
+    if (!gap.entries.length) {
+      break;
+    }
+    const start = Math.min(gap.before, head.seq + 1) + offset;
+    const projection = new TimelineProjection(
+      gap.entries.map((entry, index) => {
+        return buildSourceRow(entry, start + index, timestamp);
+      }),
+    );
+    repaired.push(...projection.getRows());
+    offset += gap.entries.length;
+  }
+  return { repaired, offset };
 }
 
 /** Replay proves delivery even when the provider includes Paseo's original client ID. */

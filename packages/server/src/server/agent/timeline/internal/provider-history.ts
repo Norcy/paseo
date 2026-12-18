@@ -3,6 +3,7 @@ import type { TimelineEntry, TimelinePrompt } from "./backend.js";
 
 export type ProviderHistoryPlan =
   | { kind: "unchanged" }
+  | { kind: "backfill"; gaps: { before: number; entries: TimelineEntry[] }[] }
   | { kind: "append"; entries: TimelineEntry[] }
   | { kind: "diverged"; reason: string };
 
@@ -16,16 +17,14 @@ interface ProviderPrompt extends Prompt {
   clientMessageId?: string;
 }
 
-/**
- * Sync only whole new turns. The provider's prompts must start with Paseo's acknowledged prompts
- * in order, with matching IDs and text. Live output and replay may represent the same turn
- * differently, so neither decides whether an existing turn matches.
- */
+// 只按用户消息判断轮次。实时输出和回放的分块不同，不能用回复正文覆盖已有记录。
 export function planProviderHistory(input: {
   rows: readonly ProjectedTimelineRow[];
   prompts: readonly TimelinePrompt[];
   provider: readonly TimelineEntry[];
   activeSegmentStartSeq?: number;
+  codex?: boolean;
+  retiredIds?: Set<string>;
 }): ProviderHistoryPlan {
   const segmentStart = input.activeSegmentStartSeq ?? 0;
   const segmentRows =
@@ -34,10 +33,20 @@ export function planProviderHistory(input: {
     segmentStart > 0
       ? input.prompts.filter((prompt) => prompt.seqStart > segmentStart)
       : input.prompts;
-  const owned = ownedPrompts(segmentRows, segmentPrompts);
+  const owned = ownedPrompts(segmentRows, segmentPrompts, input.codex);
   const provider = providerPrompts(input.provider);
+  if (input.codex && ambiguousCodexPrompts(input.provider)) {
+    return { kind: "diverged", reason: "Ambiguous Codex prompt ids" };
+  }
   if ([...owned.prompts, ...provider].some((prompt) => prompt.id === undefined)) {
     return { kind: "diverged", reason: "A prompt has no provider id" };
+  }
+  if (
+    provider.some((prompt) => {
+      return prompt.id && input.retiredIds?.has(prompt.id);
+    })
+  ) {
+    return { kind: "diverged", reason: "Codex replay includes a retired prompt" };
   }
   if (owned.prompts.length > provider.length) {
     return { kind: "diverged", reason: "The provider history is missing turns Paseo shows" };
@@ -53,7 +62,15 @@ export function planProviderHistory(input: {
   ) {
     return { kind: "diverged", reason: "The provider history has two prompts with one id" };
   }
-  if (owned.prompts.some((prompt, index) => !samePrompt(prompt, provider[index]))) {
+  if (
+    owned.prompts.some((prompt, index) => {
+      return !samePrompt(prompt, provider[index]);
+    })
+  ) {
+    // 交接超时后用户可能已经在手机继续发送。只在每个已有提问都有唯一锚点时补齐中间缺失的整轮。
+    if (input.codex && segmentStart === 0) {
+      return planCodexRepair(owned, provider, input.provider);
+    }
     return { kind: "diverged", reason: "The provider history has different prompts" };
   }
 
@@ -65,26 +82,107 @@ export function planProviderHistory(input: {
   return { kind: "append", entries: input.provider.slice(next.start) };
 }
 
+// 同一批发送的消息共用 Codex ID，只有相邻且客户端 ID 各不相同才允许按原样追加。
+function ambiguousCodexPrompts(entries: readonly TimelineEntry[]): boolean {
+  const seen = new Map<string, Set<string>>();
+  let previous: string | undefined;
+  for (const entry of entries) {
+    const { item } = entry;
+    if (item.type !== "user_message") {
+      continue;
+    }
+    const id = entry.providerMessageId ?? item.messageId;
+    if (!id) {
+      return true;
+    }
+    const clients = seen.get(id);
+    if (clients) {
+      if (
+        id !== previous ||
+        !item.clientMessageId ||
+        clients.has("") ||
+        clients.has(item.clientMessageId)
+      ) {
+        return true;
+      }
+      clients.add(item.clientMessageId);
+    } else {
+      seen.set(id, new Set([item.clientMessageId ?? ""]));
+    }
+    previous = id;
+  }
+  return false;
+}
+
+function planCodexRepair(
+  owned: ReturnType<typeof ownedPrompts>,
+  provider: ProviderPrompt[],
+  entries: readonly TimelineEntry[],
+): ProviderHistoryPlan {
+  const positions = new Map(
+    provider.map((prompt, index) => {
+      return [prompt.id, index] as const;
+    }),
+  );
+  if (positions.size !== provider.length) {
+    return { kind: "diverged", reason: "Ambiguous Codex prompt ids" };
+  }
+  const gaps = [];
+  let cursor = 0;
+  for (const prompt of owned.prompts) {
+    const index = positions.get(prompt.id);
+    if (index === undefined || index < cursor || !samePrompt(prompt, provider[index])) {
+      return { kind: "diverged", reason: "The provider history has different prompts" };
+    }
+    if (index > cursor) {
+      gaps.push({
+        before: prompt.seqStart,
+        entries: entries.slice(provider[cursor].start, provider[index].start),
+      });
+    }
+    cursor = index + 1;
+  }
+
+  if (owned.hasUndeliveredPrompt) {
+    return { kind: "diverged", reason: "Unconfirmed prompts prevent Codex history repair" };
+  }
+  if (cursor < provider.length) {
+    gaps.push({ before: Infinity, entries: entries.slice(provider[cursor].start) });
+  }
+  return { kind: "backfill", gaps };
+}
 function ownedPrompts(
   rows: readonly ProjectedTimelineRow[],
   prompts: readonly TimelinePrompt[],
-): { prompts: Prompt[]; trailingUndeliveredPrompt: boolean } {
+  codex = false,
+): {
+  hasUndeliveredPrompt: boolean;
+  prompts: (Prompt & { seqStart: number })[];
+  trailingUndeliveredPrompt: boolean;
+} {
   const promptsBySeq = new Map(prompts.map((prompt) => [prompt.seqStart, prompt]));
-  const acknowledged: Prompt[] = [];
+  const acknowledged: (Prompt & { seqStart: number })[] = [];
+  let hasUndeliveredPrompt = false;
   let trailingUndeliveredPrompt = false;
   for (const row of rows) {
     if (row.item.type !== "user_message") continue;
     const prompt = promptsBySeq.get(row.seqStart);
     if (!prompt) continue;
+    // 写入冲突时手机保留被拒发的草稿。它没有到达 Codex，核对时跳过，显示时仍保留原行。
+    if (codex && row.rejected && !prompt.providerMessageId) {
+      continue;
+    }
     trailingUndeliveredPrompt = prompt.submitted && !prompt.providerMessageId;
+    hasUndeliveredPrompt ||= trailingUndeliveredPrompt;
     if (!trailingUndeliveredPrompt) {
       acknowledged.push({
+        seqStart: row.seqStart,
         id: prompt.providerMessageId ?? prompt.messageId,
         text: row.providerPromptText ?? row.item.text,
       });
     }
   }
-  return { prompts: acknowledged, trailingUndeliveredPrompt };
+  return { prompts: acknowledged, trailingUndeliveredPrompt, hasUndeliveredPrompt };
 }
 
 function providerPrompts(entries: readonly TimelineEntry[]): ProviderPrompt[] {

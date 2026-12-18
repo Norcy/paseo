@@ -1364,6 +1364,92 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     return { backend, timeline };
   }
 
+  it("Codex 拒发的消息保留在原处，不阻止后续历史同步", async () => {
+    const backend = create();
+    const timeline = new AgentTimeline(backend);
+    await timeline.importHistory(scope, [prompt("a")]);
+    await timeline.ingest(scope, { ...submitted("draft"), rejected: true });
+    expect(
+      await timeline.reconcileProviderHistory(scope, [prompt("a"), prompt("c")], { codex: true }),
+    ).toMatchObject({ kind: "appended" });
+    if (backend.backfill) {
+      expect(
+        await timeline.reconcileProviderHistory(scope, [prompt("a"), prompt("b"), prompt("c")], {
+          codex: true,
+        }),
+      ).toMatchObject({ kind: "appended" });
+      expect(texts(await timeline.readRows(scope))).toEqual(["a", "draft", "b", "c"]);
+    }
+  });
+
+  it("持久化的 Codex 对话补齐多个缺口后更换游标，保留原回复和撤回记录", async () => {
+    const backend = create();
+    if (!backend.backfill) {
+      return;
+    }
+    const timeline = new AgentTimeline(backend);
+    await timeline.importHistory(scope, [prompt("removed"), reply("gone")]);
+    const intent = await timeline.beginRewind(scope, "removed");
+    await timeline.recordRewindCut(scope, intent.id, { kind: "at_target" });
+    await timeline.completeRewind(scope, intent.id);
+    await timeline.append(scope, [
+      prompt("a"),
+      reply("original"),
+      prompt("c"),
+      reply("C"),
+      prompt("e"),
+    ]);
+    const head = await timeline.describe(scope);
+    const history = [
+      prompt("a"),
+      reply("A"),
+      prompt("b"),
+      reply("B"),
+      prompt("c"),
+      reply("C"),
+      prompt("d"),
+      reply("D"),
+      prompt("e"),
+      prompt("f"),
+    ];
+    for (const conflict of [
+      [prompt("removed"), ...history],
+      [prompt("a"), prompt("c"), prompt("e"), prompt("f"), prompt("f")],
+      [prompt("a"), prompt("c"), prompt("e"), prompt("a")],
+      [prompt("a"), prompt("c"), prompt("e"), prompt("removed")],
+      [prompt("c"), prompt("a"), prompt("e")],
+      [prompt("a"), ...history],
+      [
+        { item: { type: "user_message" as const, messageId: "a", text: "edited" } },
+        ...history.slice(1),
+      ],
+    ]) {
+      expect(
+        await timeline.reconcileProviderHistory(scope, conflict, { codex: true }),
+      ).toMatchObject({ kind: "diverged" });
+      expect(await timeline.describe(scope)).toEqual(head);
+    }
+    const repaired = await timeline.reconcileProviderHistory(scope, history, { codex: true });
+    expect(repaired.kind).toBe("appended");
+    expect((await timeline.describe(scope))?.epoch).not.toBe(head?.epoch);
+    expect(texts(await timeline.readRows(scope))).toEqual([
+      "a",
+      "original",
+      "b",
+      "B",
+      "c",
+      "C",
+      "d",
+      "D",
+      "e",
+      "f",
+    ]);
+    expect(texts(backend.retiredRows(scope))).toEqual(["removed", "gone"]);
+    expect(await timeline.reconcileProviderHistory(scope, history, { codex: true })).toEqual({
+      kind: "unchanged",
+    });
+  });
+
   it("imports history into a scope that has none, once", async () => {
     const timeline = new AgentTimeline(new DeferredTimelineBackend(create()));
     const history = [prompt("a"), reply("A"), prompt("b"), reply("B")];

@@ -3319,6 +3319,7 @@ export class AgentManager {
   ) {
     const history = await this.readProviderHistory(session.streamHistory());
     const result = await this.timeline.reconcileProviderHistory({ agentId }, history.entries, {
+      codex: provider === "codex",
       publish: (commits) => {
         for (const commit of commits) {
           this.publishTimelineEvent(agentId, historyEvent(provider, commit), commit);
