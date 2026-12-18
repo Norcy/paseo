@@ -1382,6 +1382,35 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)("provider history over a $name backend
     }
   });
 
+  it("已匹配的批量提问不阻止补齐后面的独立轮次", async () => {
+    const backend = create();
+    if (!backend.backfill) {
+      return;
+    }
+    const timeline = new AgentTimeline(backend);
+    const bundle = [
+      { ...submitted("first"), providerMessageId: "bundle" },
+      { ...submitted("second"), providerMessageId: "bundle" },
+    ];
+    await timeline.importHistory(scope, [...bundle, prompt("a"), prompt("c")]);
+    const history = [...bundle, prompt("a"), prompt("b"), prompt("c")];
+    expect((await timeline.reconcileProviderHistory(scope, history, { codex: true })).kind).toBe(
+      "appended",
+    );
+    expect(texts(await timeline.readRows(scope))).toEqual(["first", "second", "a", "b", "c"]);
+    expect((await timeline.reconcileProviderHistory(scope, history, { codex: true })).kind).toBe(
+      "unchanged",
+    );
+    const partial = [
+      ...bundle,
+      { ...submitted("third"), providerMessageId: "bundle" },
+      ...history.slice(2),
+    ];
+    expect((await timeline.reconcileProviderHistory(scope, partial, { codex: true })).kind).toBe(
+      "diverged",
+    );
+  });
+
   it("持久化的 Codex 对话补齐多个缺口后更换游标，保留原回复和撤回记录", async () => {
     const backend = create();
     if (!backend.backfill) {

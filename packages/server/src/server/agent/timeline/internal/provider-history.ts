@@ -75,6 +75,9 @@ export function planProviderHistory(input: {
   }
 
   const next = provider[owned.prompts.length];
+  if (input.codex && next && next.id === provider[owned.prompts.length - 1]?.id) {
+    return { kind: "diverged", reason: "Incomplete Codex prompt batch" };
+  }
   if (!next) return { kind: "unchanged" };
   if (owned.trailingUndeliveredPrompt) {
     return { kind: "diverged", reason: "A prompt the provider did not receive is last" };
@@ -119,19 +122,19 @@ function planCodexRepair(
   provider: ProviderPrompt[],
   entries: readonly TimelineEntry[],
 ): ProviderHistoryPlan {
-  const positions = new Map(
-    provider.map((prompt, index) => {
-      return [prompt.id, index] as const;
-    }),
-  );
-  if (positions.size !== provider.length) {
-    return { kind: "diverged", reason: "Ambiguous Codex prompt ids" };
-  }
+  // 一次批量发送在回放中拆成多个提问。只允许跳过完整批次，不能在同一批里插入或补出半条消息。
   const gaps = [];
   let cursor = 0;
   for (const prompt of owned.prompts) {
-    const index = positions.get(prompt.id);
-    if (index === undefined || index < cursor || !samePrompt(prompt, provider[index])) {
+    let index = cursor;
+    while (index < provider.length && provider[index].id !== prompt.id) {
+      index++;
+    }
+    if (
+      index === provider.length ||
+      !samePrompt(prompt, provider[index]) ||
+      (index > cursor && cursor > 0 && provider[cursor].id === provider[cursor - 1].id)
+    ) {
       return { kind: "diverged", reason: "The provider history has different prompts" };
     }
     if (index > cursor) {
@@ -147,6 +150,9 @@ function planCodexRepair(
     return { kind: "diverged", reason: "Unconfirmed prompts prevent Codex history repair" };
   }
   if (cursor < provider.length) {
+    if (provider[cursor].id === provider[cursor - 1]?.id) {
+      return { kind: "diverged", reason: "Incomplete Codex prompt batch" };
+    }
     gaps.push({ before: Infinity, entries: entries.slice(provider[cursor].start) });
   }
   return { kind: "backfill", gaps };
