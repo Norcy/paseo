@@ -8,6 +8,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { ComposerCodexHandoff } from "@/components/codex-handoff";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -2481,7 +2482,10 @@ function ComposerContentImpl({
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
   const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
   const displayError = externalError || sendError || failedStartupSettings?.errorMessage;
-  const sendErrorNode = useMemo(
+  const clearSendError = useCallback(() => {
+    setSendError(null);
+  }, []);
+  const errorAlert = useMemo(
     () =>
       displayError ? (
         <Alert variant="error" size="sm" description={displayError} testID="composer-error">
@@ -2515,6 +2519,13 @@ function ComposerContentImpl({
       t,
     ],
   );
+  const sendErrorNode = useMemo(() => {
+    return (
+      <ComposerCodexHandoff sendError={sendError} clearError={clearSendError}>
+        {errorAlert}
+      </ComposerCodexHandoff>
+    );
+  }, [sendError, clearSendError, errorAlert]);
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
     : t("composer.github.noResults");

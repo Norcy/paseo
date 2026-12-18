@@ -1,3 +1,5 @@
+import { Platform } from "react-native";
+
 /**
  * What a composer is being used for. `Composer` and `MessageInput` are one
  * component with several jobs, not several components: a terminal prompt still wants
@@ -33,7 +35,7 @@ export interface ComposerInputModePresentation {
 const PRESENTATION_BY_MODE: Record<ComposerInputMode, ComposerInputModePresentation> = {
   chat: {
     showAttachments: true,
-    showVoice: true,
+    showVoice: Platform.OS !== "android",
     showAutocomplete: true,
     showAgentControls: true,
     showUsage: true,

@@ -1,3 +1,4 @@
+import { codexHandoff } from "./agent/codex-handoff.js";
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -233,6 +234,40 @@ function assertArchiveResult(
 }
 
 describe("archiveByScope", () => {
+  test("Codex 接手期间整组归档在关闭终端前被拦截", async () => {
+    const workspaceId = "handoff";
+    const deps = createArchiveDeps({
+      paseoHome: tmpdir(),
+      activeWorkspaces: [{ workspaceId, cwd: process.cwd(), kind: "local_checkout" }],
+    });
+    deps.agentStorage.listByWorkspace = async () => {
+      return [
+        { id: "a", workspaceId, persistence: { provider: "codex", sessionId: "busy" } },
+      ] as StoredAgentRecord[];
+    };
+    const pending = gate();
+    await codexHandoff(
+      deps.agentManager,
+      "busy",
+      true,
+      "agent",
+      async () => {
+        await pending.wait;
+        throw new Error("cancel");
+      },
+      vi.fn(),
+      createLogger(),
+    );
+    try {
+      await expect(
+        archiveByScope(deps, { scope: { kind: "workspace", workspaceId }, requestId: "busy" }),
+      ).rejects.toThrow("正在接手");
+      expect(deps.killTerminalsForWorkspace).not.toHaveBeenCalled();
+      expect(deps.agentManager.archiveSnapshot).not.toHaveBeenCalled();
+    } finally {
+      pending.open();
+    }
+  });
   test.each(["workspace", "worktree"] as const)(
     "%s archive preserves a restored external worktree despite its marker",
     async (kind) => {

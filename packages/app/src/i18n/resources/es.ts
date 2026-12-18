@@ -3531,7 +3531,7 @@ export const es: TranslationResources = {
         },
         idleRuntimeCleanup: {
           title: "Liberar agentes inactivos",
-          hint: "Libera memoria tras una hora de inactividad.",
+          hint: "Libera memoria cuando los agentes están inactivos.",
           info: "Detiene el proceso del agente y conserva la conversación. Envía un mensaje para reanudarla.\n\nEl trabajo activo, las notificaciones pendientes y las comprobaciones de seguridad del proveedor impiden la limpieza.",
         },
       },

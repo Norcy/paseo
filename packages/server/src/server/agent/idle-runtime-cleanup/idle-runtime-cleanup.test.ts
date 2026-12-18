@@ -14,22 +14,19 @@ class Runtime {
   busy = false;
   closed = false;
   resumable = true;
-  activity = 0;
   parentAgentId: string | undefined;
   probe: (() => Promise<boolean>) | undefined;
   admitClose: (() => Promise<void>) | undefined;
   finishClose: (() => Promise<void>) | undefined;
   constructor(readonly id = "agent") {}
   capture(): RuntimeCleanupCandidate {
-    const activity = this.activity;
     return {
       identity: this.identity,
       agentId: this.id,
       parentAgentId: this.parentAgentId,
       provider: "test",
       sessionId: this.resumable ? this.id : null,
-      lastActivityAt: activity,
-      isEligible: () => !this.closed && !this.busy && this.activity === activity,
+      isEligible: () => !this.closed && !this.busy,
       canStopRuntime: this.probe,
       closeIfEligible: async (eligible) => {
         await this.admitClose?.();
@@ -44,13 +41,11 @@ class Runtime {
 function scenario(enabled = true) {
   const runtime = new Runtime();
   const runtimes = [runtime];
-  let time = 0;
   let protectedCaller = false;
   let tick!: () => void;
   const cleanup = createIdleRuntimeCleanup({
     enabled,
     logger: createTestLogger(),
-    now: () => time,
     runtimes: () => runtimes.filter((item) => !item.closed).map((item) => item.capture()),
     isProtected: () => protectedCaller,
     schedule: (callback, interval) => {
@@ -68,27 +63,17 @@ function scenario(enabled = true) {
     protect: (value: boolean) => {
       protectedCaller = value;
     },
-    sweep: (minutes: number) => {
-      time = minutes * 60_000;
-      return cleanup.sweep();
-    },
+    sweep: cleanup.sweep,
   };
 }
 
-test("a runtime without a provider check is collected at exactly one hour", async () => {
+test("an idle runtime is collected on the first sweep", async () => {
   const s = scenario();
-  expect((await s.sweep(59)).collected).toEqual([]);
-  expect((await s.sweep(60)).collected).toEqual([
+  expect(s.runtime.closed).toBe(false);
+  s.tick();
+  expect((await s.sweep()).collected).toEqual([
     { agentId: "agent", provider: "test", sessionId: "agent" },
   ]);
-});
-
-test("activity restarts the single one-hour idle period", async () => {
-  const s = scenario();
-  await s.sweep(59);
-  s.runtime.activity = 59 * 60_000;
-  expect((await s.sweep(118)).collected).toEqual([]);
-  expect((await s.sweep(119)).collected).toHaveLength(1);
 });
 
 test.each(["foreground", "finish subscription"])(
@@ -102,32 +87,27 @@ test.each(["foreground", "finish subscription"])(
     };
     if (blocker === "foreground") s.runtime.busy = true;
     else s.protect(true);
-    expect((await s.sweep(61)).collected).toEqual([]);
+    expect((await s.sweep()).collected).toEqual([]);
     expect(calls).toBe(0);
     s.runtime.busy = false;
     s.protect(false);
-    expect((await s.sweep(62)).collected).toEqual([]);
-    expect((await s.sweep(121)).collected).toEqual([]);
-    expect((await s.sweep(122)).collected).toHaveLength(1);
+    expect((await s.sweep()).collected).toHaveLength(1);
   },
 );
 
 test.each(["veto", "error"])(
-  "a supported provider %s retains the runtime until a fresh idle hour passes",
+  "a provider %s retains the runtime until the check succeeds",
   async (decision) => {
     const s = scenario();
     s.runtime.probe = async () => {
       if (decision === "error") throw new Error("Probe failed");
       return false;
     };
-    const blocked = await s.sweep(61);
+    const blocked = await s.sweep();
     expect(blocked.collected).toEqual([]);
     expect(blocked.failures).toHaveLength(decision === "error" ? 1 : 0);
-    await s.sweep(119);
     s.runtime.probe = async () => true;
-    expect((await s.sweep(120)).collected).toEqual([]);
-    expect((await s.sweep(179)).collected).toEqual([]);
-    expect((await s.sweep(180)).collected).toHaveLength(1);
+    expect((await s.sweep()).collected).toHaveLength(1);
   },
 );
 
@@ -137,36 +117,35 @@ test("an idle managed descendant with provider-held work vetoes its parent", asy
   child.parentAgentId = s.runtime.id;
   child.probe = async () => false;
   s.runtimes.push(child);
-  expect((await s.sweep(61)).collected).toEqual([]);
+  expect((await s.sweep()).collected).toEqual([]);
   child.probe = async () => true;
-  expect((await s.sweep(62)).collected).toEqual([]);
-  expect((await s.sweep(122)).collected).toHaveLength(2);
+  expect((await s.sweep()).collected).toHaveLength(2);
 });
 
 test("new caller protection during an async provider probe prevents stale collection", async () => {
   const s = scenario();
   const probe = deferred<boolean>();
   s.runtime.probe = () => probe.promise;
-  const collecting = s.sweep(61);
+  const collecting = s.sweep();
   s.protect(true);
   probe.resolve(true);
   expect((await collecting).collected).toEqual([]);
   expect(s.runtime.closed).toBe(false);
   s.protect(false);
-  expect((await s.sweep(62)).collected).toEqual([]);
-  expect((await s.sweep(122)).collected).toHaveLength(1);
+  expect((await s.sweep()).collected).toHaveLength(1);
 });
 
 test("a supported provider timeout retains ownership even if it later returns true", async () => {
   const s = scenario();
   const probe = deferred<boolean>();
   s.runtime.probe = () => probe.promise;
-  const result = await s.sweep(61);
+  const result = await s.sweep();
   expect(result.collected).toEqual([]);
   expect(result.failures[0]?.error).toEqual(new Error("Runtime safety probe timed out for agent"));
   probe.resolve(true);
-  expect((await s.sweep(62)).collected).toEqual([]);
+  await probe.promise;
   expect(s.runtime.closed).toBe(false);
+  expect((await s.sweep()).collected).toHaveLength(1);
 }, 15_000);
 
 test("the host opt-out disables explicit sweeps and scheduled ticks", async () => {
@@ -176,7 +155,7 @@ test("the host opt-out disables explicit sweeps and scheduled ticks", async () =
     calls++;
     return true;
   };
-  expect((await s.sweep(61)).collected).toEqual([]);
+  expect((await s.sweep()).collected).toEqual([]);
   s.tick();
   await s.cleanup.close();
   expect(calls).toBe(0);
@@ -190,19 +169,18 @@ test("a managed descendant without persistence still protects its parent while w
   child.resumable = false;
   child.busy = true;
   s.runtimes.push(child);
-  expect((await s.sweep(61)).collected).toEqual([]);
+  expect((await s.sweep()).collected).toEqual([]);
   child.busy = false;
-  expect((await s.sweep(62)).collected).toEqual([]);
-  expect((await s.sweep(122)).collected).toEqual([
+  expect((await s.sweep()).collected).toEqual([
     { agentId: "agent", provider: "test", sessionId: "agent" },
   ]);
   expect(child.closed).toBe(false);
 });
 
-test("the live host switch retains eligible runtimes and re-enables with their existing idle clocks", async () => {
+test("the live host switch resumes collection on the next sweep", async () => {
   const s = scenario();
   s.cleanup.setEnabled(false);
-  expect((await s.sweep(61)).collected).toEqual([]);
+  expect((await s.sweep()).collected).toEqual([]);
   expect(s.runtime.closed).toBe(false);
   s.cleanup.setEnabled(true);
   s.tick();
@@ -215,14 +193,14 @@ test.each([false, true])(
     const s = scenario();
     const probe = deferred<boolean>();
     s.runtime.probe = () => probe.promise;
-    const collecting = s.sweep(61);
+    const collecting = s.sweep();
     s.cleanup.setEnabled(false);
     if (reEnable) s.cleanup.setEnabled(true);
     probe.resolve(true);
     expect((await collecting).collected).toEqual([]);
     expect(s.runtime.closed).toBe(false);
     s.cleanup.setEnabled(true);
-    expect((await s.sweep(62)).collected).toHaveLength(1);
+    expect((await s.sweep()).collected).toHaveLength(1);
   },
 );
 
@@ -236,7 +214,7 @@ test.each([false, true])(
       waiting.resolve();
       return admitted.promise;
     };
-    const collecting = s.sweep(61);
+    const collecting = s.sweep();
     await waiting.promise;
     s.cleanup.setEnabled(false);
     if (reEnable) s.cleanup.setEnabled(true);
@@ -244,12 +222,12 @@ test.each([false, true])(
     expect((await collecting).collected).toEqual([]);
     expect(s.runtime.closed).toBe(false);
     s.cleanup.setEnabled(true);
-    expect((await s.sweep(62)).collected).toHaveLength(1);
+    expect((await s.sweep()).collected).toHaveLength(1);
   },
 );
 
 test.each(["veto", "error"])(
-  "an invalidated provider %s does not reset the idle clock",
+  "an invalidated provider %s does not affect the next sweep",
   async (outcome) => {
     const s = scenario();
     const probe = deferred<boolean>();
@@ -258,13 +236,13 @@ test.each(["veto", "error"])(
       if (outcome === "error") throw new Error("Old probe failed");
       return false;
     };
-    const collecting = s.sweep(61);
+    const collecting = s.sweep();
     s.cleanup.setEnabled(false);
     s.cleanup.setEnabled(true);
     probe.resolve(false);
     expect(await collecting).toEqual({ collected: [], failures: [] });
     s.runtime.probe = async () => true;
-    expect((await s.sweep(62)).collected).toHaveLength(1);
+    expect((await s.sweep()).collected).toHaveLength(1);
   },
 );
 
@@ -278,7 +256,7 @@ test("disabling lets a started close finish but prevents the next closure in tha
     closing.resolve();
     return finished.promise;
   };
-  const collecting = s.sweep(61);
+  const collecting = s.sweep();
   await closing.promise;
   expect(s.runtime.closed).toBe(true);
   s.cleanup.setEnabled(false);
@@ -288,7 +266,7 @@ test("disabling lets a started close finish but prevents the next closure in tha
   ]);
   expect(sibling.closed).toBe(false);
   s.cleanup.setEnabled(true);
-  expect((await s.sweep(62)).collected).toEqual([
+  expect((await s.sweep()).collected).toEqual([
     { agentId: "sibling", provider: "test", sessionId: "sibling" },
   ]);
 });

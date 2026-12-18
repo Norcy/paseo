@@ -39,8 +39,11 @@ deleting the agent, or a provider removing one of its own children, deletes hist
 
 - **Rewind** retires a range of rows. They leave the conversation and stay stored, in the same
   epoch. See [Rewind retires rows](#rewind-retires-rows).
-- **Provider history** is imported only into an agent that has no history. After that, resume
-  does not read it. Reload agent and Unarchive require the provider history to start with the
+- **Codex** also checks history on interactive resume and handoff. It can fill gaps between
+  turns when every saved prompt matches a unique provider ID and text in order. Inserting turns
+  changes the epoch so clients discard old positions. Retired prompts stay retired.
+- **Other providers** import history only into an agent that has no history.
+  Reload agent and Unarchive require the provider history to start with the
   same prompt IDs and text in order. They then append whole new turns, starting at the next
   prompt. Existing replies, including partial replies, stay as recorded. If the prompts differ,
   for example because the provider stored expanded attachment text, the chat stays unchanged and
@@ -52,7 +55,7 @@ deleting the agent, or a provider removing one of its own children, deletes hist
   agent record. If the history cannot be removed, the request fails and the agent stays listed. The
   user can keep using it and delete it again.
 
-`epoch` is the stored history's identity, minted once when the history is created.
+`epoch` is the stored history's identity, renewed when existing positions change.
 
 `AgentTimeline` serializes every operation of one agent, child scopes included, and keeps its
 state in an `AgentTimelineBackend`: the sequence, the rows and retirements, prompt identities, the

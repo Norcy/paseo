@@ -5977,7 +5977,7 @@ describe("ACP idle runtime cleanup", () => {
     }
   });
 
-  test("retains a quiet terminal after a finished turn, then waits a fresh idle hour after exit", async () => {
+  test("retains a quiet terminal after a finished turn, then releases it on the next sweep after exit", async () => {
     const dir = await mkdtemp(path.join(tmpdir(), "paseo-acp-idle-"));
     const agentScript = path.join(dir, "agent.mjs");
     await writeFile(agentScript, PERMISSIVE_MODEL_ACP_AGENT);
@@ -5996,8 +5996,6 @@ describe("ACP idle runtime cleanup", () => {
         },
       },
     );
-    const hour = 60 * 60_000;
-    let now = 0;
     let closed = false;
     const candidate = {
       identity: session,
@@ -6005,7 +6003,6 @@ describe("ACP idle runtime cleanup", () => {
       parentAgentId: undefined,
       provider: session.provider,
       sessionId: "permissive-session",
-      lastActivityAt: 0,
       isEligible: () => !closed,
       canStopRuntime: (session as AgentSession).canStopRuntime?.bind(session),
       async closeIfEligible(revalidate: () => boolean) {
@@ -6017,7 +6014,6 @@ describe("ACP idle runtime cleanup", () => {
     };
     const cleanup = createIdleRuntimeCleanup({
       enabled: true,
-      now: () => now,
       runtimes: () => (closed ? [] : [candidate]),
       schedule: () => () => {},
       logger: createTestLogger(),
@@ -6058,7 +6054,6 @@ describe("ACP idle runtime cleanup", () => {
         command: process.execPath,
         args: ["-e", "setInterval(() => {}, 1000)"],
       });
-      now = 2 * hour;
       expect((await cleanup.sweep()).collected).toEqual([]);
       expect(closed).toBe(false);
       expect(await session.terminalOutput({ sessionId: candidate.sessionId, ...terminal })).toEqual(
@@ -6070,10 +6065,6 @@ describe("ACP idle runtime cleanup", () => {
       );
       await session.killTerminal({ sessionId: candidate.sessionId, ...terminal });
       await session.waitForTerminalExit({ sessionId: candidate.sessionId, ...terminal });
-      expect((await cleanup.sweep()).collected).toEqual([]);
-      now += hour - 1;
-      expect((await cleanup.sweep()).collected).toEqual([]);
-      now += 1;
       expect((await cleanup.sweep()).collected).toEqual([
         {
           agentId: candidate.agentId,

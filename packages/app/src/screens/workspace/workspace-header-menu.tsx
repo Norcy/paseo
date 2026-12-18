@@ -8,6 +8,7 @@ import Copy from "lucide-react-native/icons/copy";
 import Ellipsis from "lucide-react-native/icons/ellipsis";
 import Globe from "lucide-react-native/icons/globe";
 import ImportIcon from "lucide-react-native/icons/import";
+import Pencil from "lucide-react-native/icons/pencil";
 import Settings from "lucide-react-native/icons/settings";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { TerminalProfile } from "@getpaseo/protocol/messages";
@@ -25,6 +26,8 @@ import {
   iconButtonChromeStyle,
   useIconButtonChromeStyle,
 } from "@/components/ui/icon-button-chrome";
+import { ArchiveConversationMenuItem } from "@/components/conversation-menu";
+import { useSessionStore } from "@/stores/session-store";
 import { TerminalProfileIcon } from "@/components/terminal-profile-icon";
 import { useActiveWorkspaceArchive } from "@/hooks/use-active-workspace-archive";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
@@ -45,6 +48,7 @@ const ThemedArchive = withUnistyles(Archive);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedGlobe = withUnistyles(Globe);
 const ThemedImport = withUnistyles(ImportIcon);
+const ThemedPencil = withUnistyles(Pencil);
 const ThemedSettings = withUnistyles(Settings);
 
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -53,6 +57,7 @@ const MENU_NEW_BROWSER_ICON = <ThemedGlobe size={16} uniProps={mutedColorMapping
 const MENU_IMPORT_ICON = <ThemedImport size={16} uniProps={mutedColorMapping} />;
 const MENU_COPY_ICON = <ThemedCopy size={16} uniProps={mutedColorMapping} />;
 const MENU_ARCHIVE_ICON = <ThemedArchive size={16} uniProps={mutedColorMapping} />;
+const MENU_RENAME_ICON = <ThemedPencil size={16} uniProps={mutedColorMapping} />;
 const MENU_SETTINGS_ICON = <ThemedSettings size={16} uniProps={mutedColorMapping} />;
 function WorkspaceHeaderMenuTriggerIcon() {
   return (
@@ -211,6 +216,58 @@ function HeaderMenuProfileItem({
     <DropdownMenuItem leading={leading} disabled={disabled} onSelect={handleSelect}>
       {profile.name}
     </DropdownMenuItem>
+  );
+}
+
+export function ConversationHeaderMenu({
+  serverId,
+  agentId,
+  onRename,
+  onOpenExplorer,
+}: {
+  serverId: string;
+  agentId: string | null;
+  onRename?: () => void;
+  onOpenExplorer: () => void;
+}) {
+  const { t } = useTranslation();
+  const triggerStyle = useIconButtonChromeStyle({ size: "large" });
+  const conversation = useSessionStore((state) => {
+    if (agentId) {
+      return state.sessions[serverId]?.agents.get(agentId);
+    }
+    return undefined;
+  });
+
+  return (
+    <DropdownMenu compactMode="sheet">
+      <DropdownMenuTrigger
+        testID="workspace-header-menu-trigger"
+        style={triggerStyle}
+        hitSlop={COMPACT_HEADER_BUTTON_HIT_SLOP}
+        accessibilityRole="button"
+        accessibilityLabel={t("sidebar.actions.moreActions")}
+      >
+        <WorkspaceHeaderMenuTriggerIcon />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" width={220} testID="workspace-header-menu">
+        {agentId ? (
+          <>
+            <ArchiveConversationMenuItem agent={conversation} />
+            <DropdownMenuItem
+              leading={MENU_RENAME_ICON}
+              disabled={!conversation || !onRename}
+              onSelect={onRename}
+            >
+              {t("workspace.tabs.menu.rename")}
+            </DropdownMenuItem>
+          </>
+        ) : null}
+        <DropdownMenuItem onSelect={onOpenExplorer}>
+          {t("workspace.tabs.explorerSidebar.open")}
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

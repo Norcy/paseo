@@ -10,6 +10,11 @@ import type {
 } from "@getpaseo/client/internal/daemon-client";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  CodexHandoff,
+  CodexHandoffContext,
+  ComposerCodexHandoff,
+} from "@/components/codex-handoff";
 import { CodexImportSheet } from "@/components/codex-import-sheet";
 import { ImportSessionSheet } from "@/components/import-session-sheet";
 
@@ -211,7 +216,7 @@ vi.mock("@/runtime/host-features", () => ({
 }));
 
 const bulkRuntime = vi.hoisted(() => ({
-  client: { startCodexImport: vi.fn(), getCodexImport: vi.fn() },
+  client: { codexHandoff: vi.fn(), startCodexImport: vi.fn(), getCodexImport: vi.fn() },
   connected: true,
 }));
 vi.mock("@/components/ui/alert", () => ({
@@ -1391,6 +1396,7 @@ describe("ImportSessionSheet", () => {
 });
 
 describe("one-click Codex import", () => {
+  afterEach(cleanup);
   const completed = {
     status: "completed",
     total: 3,
@@ -1421,10 +1427,13 @@ describe("one-click Codex import", () => {
       total: 3,
       imported: 0,
       skipped: 0,
+      waiting: [{ sessionId: "busy", title: "Active thread" }],
     });
     bulkRuntime.client.getCodexImport.mockResolvedValue({ job: completed });
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
     await screen.findByText("Importing 0 / 3");
+    await screen.findByText("Waiting for Codex to finish…");
+    await screen.findByText("Active thread");
     await screen.findByText("Import finished", {}, { timeout: 3000 });
   });
 
@@ -1466,6 +1475,260 @@ describe("one-click Codex import", () => {
     ).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Hide failure reasons" }));
     expect(screen.queryByText("A chat open in Codex")).toBeNull();
+  });
+
+  it("requests only the selected chat and automatically shows completion", async () => {
+    mockHostFeatures.current.codexBulkImport = true;
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    bulkRuntime.client.startCodexImport.mockReset().mockResolvedValue({
+      ...completed,
+      skipped: 0,
+      failures: [{ sessionId: "target", title: "Busy", error: "already has an active writer" }],
+    });
+    const handoff = bulkRuntime.client.codexHandoff;
+    handoff
+      .mockResolvedValueOnce({ status: "absent" })
+      .mockResolvedValueOnce({ status: "waiting" })
+      .mockResolvedValueOnce({ status: "ready" });
+    render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Show failure reasons" }));
+    await waitFor(() => {
+      expect(handoff).toHaveBeenCalledWith("import", "target", false);
+    });
+    expect(handoff).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Release and take over" }));
+    await screen.findByText("Waiting for Codex to finish…");
+    expect(handoff).toHaveBeenCalledWith("import", "target", true);
+    fireEvent.click(screen.getByRole("button", { name: "Hide failure reasons" }));
+    await screen.findByText("Import finished", {}, { timeout: 3000 });
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.getByText("Imported").parentElement?.textContent).toBe("3Imported");
+    expect(handoff).toHaveBeenLastCalledWith("import", "target", false);
+  });
+
+  it("offers one handoff when sending discovers a writer after the chat opened", async () => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    const handoff = bulkRuntime.client.codexHandoff
+      .mockReset()
+      .mockResolvedValue({ status: "absent" });
+    const onReady = vi.fn();
+    const clearError = vi.fn(() => {
+      panel.rerender(composer(null));
+    });
+    const chat = Object.freeze({
+      serverId: "server-1",
+      id: "existing",
+      occupied: false,
+      running: false,
+      onReady,
+    });
+    function composer(sendError: string | null) {
+      return (
+        <CodexHandoffContext value={chat}>
+          <ComposerCodexHandoff sendError={sendError} clearError={clearError}>
+            {sendError}
+          </ComposerCodexHandoff>
+        </CodexHandoffContext>
+      );
+    }
+    const panel = render(composer(null));
+    await waitFor(() => {
+      expect(handoff).toHaveBeenCalledWith("agent", "existing", false);
+    });
+    expect(screen.queryByRole("button")).toBeNull();
+    const conflict = "Failed to resume Codex thread: thread already has an active writer";
+    panel.rerender(composer(conflict));
+    expect(screen.queryByText(conflict)).toBeNull();
+    handoff
+      .mockResolvedValueOnce({ status: "waiting", phase: "acquiring" })
+      .mockResolvedValueOnce({ status: "waiting", phase: "syncing" })
+      .mockResolvedValue({ status: "ready" });
+    fireEvent.click(screen.getByRole("button", { name: "Release and take over" }));
+    await screen.findByText("Taking over…");
+    await screen.findByText("Syncing history…", {}, { timeout: 2500 });
+    expect(clearError).not.toHaveBeenCalled();
+    await waitFor(
+      () => {
+        expect(clearError).toHaveBeenCalledTimes(1);
+      },
+      { timeout: 3000 },
+    );
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(
+      handoff.mock.calls.filter((call) => {
+        return call[2];
+      }),
+    ).toEqual([["agent", "existing", true]]);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(handoff).toHaveBeenCalledTimes(4);
+    panel.rerender(composer(conflict));
+    expect(screen.getByRole("button", { name: "Release and take over" })).toBeTruthy();
+    panel.rerender(composer("Other error"));
+    await screen.findByText("Other error");
+  });
+
+  it("Paseo 开始运行后清除旧的解除占用按钮，新冲突仍可接手", async () => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    bulkRuntime.client.codexHandoff
+      .mockReset()
+      .mockResolvedValueOnce({ status: "owned" })
+      .mockResolvedValue({
+        status: "failed",
+        error: "Timed out waiting for Codex to close the thread",
+      });
+    const chat = { serverId: "server-1", id: "existing", occupied: false, onReady: vi.fn() };
+    function composer(running: boolean, sendError: string | null = null) {
+      return (
+        <CodexHandoffContext value={Object.freeze({ ...chat, running })}>
+          <ComposerCodexHandoff sendError={sendError} clearError={vi.fn()}>
+            {sendError}
+          </ComposerCodexHandoff>
+        </CodexHandoffContext>
+      );
+    }
+    const panel = render(composer(false));
+    fireEvent.click(await screen.findByRole("button", { name: "Release and take over" }));
+    await screen.findByText("Timed out waiting for Codex to close the thread");
+    panel.rerender(composer(true));
+    expect(screen.queryByRole("button")).toBeNull();
+    panel.rerender(composer(false));
+    expect(screen.queryByRole("button")).toBeNull();
+    panel.rerender(composer(false, "thread already has an active writer"));
+    expect(screen.getByRole("button", { name: "Release and take over" })).toBeTruthy();
+    expect(screen.queryByText("Timed out waiting for Codex to close the thread")).toBeNull();
+  });
+
+  it("首次发送恢复连接时显示历史冲突", async () => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    const handoff = bulkRuntime.client.codexHandoff
+      .mockReset()
+      .mockResolvedValueOnce({ status: "absent" })
+      .mockResolvedValueOnce({ status: "failed", phase: "syncing" });
+    const chat = {
+      serverId: "server-1",
+      id: "existing",
+      target: "agent" as const,
+      occupied: false,
+      onReady: vi.fn(),
+    };
+    const panel = render(<CodexHandoff {...chat} running={false} />);
+    await waitFor(() => {
+      expect(handoff).toHaveBeenCalledTimes(1);
+    });
+    panel.rerender(<CodexHandoff {...chat} running />);
+    expect(await screen.findByRole("button", { name: "Retry history sync" })).toBeTruthy();
+    expect(handoff).toHaveBeenLastCalledWith("agent", "existing", false);
+  });
+
+  it.each([true, false])("首次接手进入同步后查询超时只能重试同步，重连 %s", async (reconnect) => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    const handoff = bulkRuntime.client.codexHandoff
+      .mockReset()
+      .mockResolvedValueOnce({ status: "owned" })
+      .mockResolvedValueOnce({ status: "waiting", phase: "syncing" })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ status: "ready" });
+    const onReady = vi.fn();
+    const chat = () => {
+      return (
+        <CodexHandoff
+          serverId="server-1"
+          id="existing"
+          target="agent"
+          occupied={false}
+          onReady={onReady}
+        />
+      );
+    };
+    const panel = render(chat());
+    fireEvent.click(await screen.findByRole("button", { name: "Release and take over" }));
+    await screen.findByText("Syncing history…");
+    if (reconnect) {
+      bulkRuntime.connected = false;
+      panel.rerender(chat());
+      bulkRuntime.connected = true;
+      panel.rerender(chat());
+    }
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Retry history sync" }, { timeout: 2500 }),
+    );
+    expect(handoff).toHaveBeenLastCalledWith("agent", "existing", true, true);
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("已接手但历史同步失败时只提示重试同步", async () => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    bulkRuntime.client.codexHandoff
+      .mockReset()
+      .mockResolvedValueOnce({ status: "failed", phase: "syncing", error: "history diverged" })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ status: "ready" });
+    const onReady = vi.fn();
+    render(
+      <CodexHandoff
+        serverId="server-1"
+        id="existing"
+        target="agent"
+        occupied={false}
+        onReady={onReady}
+      />,
+    );
+    const retry = await screen.findByRole("button", { name: "Retry history sync" });
+    expect(screen.queryByText("Release and take over")).toBeNull();
+    fireEvent.click(retry);
+    await screen.findByText(/offline/);
+    fireEvent.click(screen.getByRole("button", { name: "Retry history sync" }));
+    expect(bulkRuntime.client.codexHandoff).toHaveBeenLastCalledWith(
+      "agent",
+      "existing",
+      true,
+      true,
+    );
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("refreshes an existing chat after returning without submitting a second handoff", async () => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    const handoff = bulkRuntime.client.codexHandoff.mockReset();
+    handoff
+      .mockResolvedValueOnce({ status: "owned" })
+      .mockResolvedValueOnce({ status: "waiting" })
+      .mockResolvedValueOnce({ status: "ready" });
+    const onReady = vi.fn();
+    const panel = (
+      <CodexHandoff
+        serverId="server-1"
+        target="agent"
+        id="existing"
+        occupied={false}
+        onReady={onReady}
+      />
+    );
+    const first = render(panel);
+    fireEvent.click(await screen.findByRole("button", { name: "Release and take over" }));
+    await screen.findByText("Waiting for Codex to finish…");
+    first.unmount();
+    render(panel);
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+    expect(handoff.mock.calls).toEqual([
+      ["agent", "existing", false],
+      ["agent", "existing", true],
+      ["agent", "existing", false],
+    ]);
+    expect(screen.queryByText("Waiting for Codex to finish…")).toBeNull();
   });
 
   it("requires a host update before starting a bulk import", async () => {

@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
+import { Platform } from "react-native";
 import { router } from "expo-router";
 import type { WorkspaceProjectDescriptorPayload } from "@getpaseo/protocol/messages";
+import { useToast } from "@/contexts/toast-context";
 import { pickDirectory } from "@/desktop/pick-directory";
 import { getOpenProjectFailureReason, registerProjectDescriptor } from "@/hooks/open-project";
 import { useCloneGithubProject, useOpenProject } from "@/hooks/use-open-project";
+import { prepareProjectConversation } from "@/projects/prepare-project-conversation";
 import { getHostRuntimeStore, useHostRuntimeClient } from "@/runtime/host-runtime";
 import { useAddProjectFlowStore } from "@/stores/add-project-flow-store";
+import {
+  navigateToWorkspace,
+  type NavigateToWorkspaceInput,
+} from "@/stores/navigation-active-workspace-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
 import { buildNewWorkspaceRoute } from "@/utils/host-routes";
@@ -34,16 +41,13 @@ type SubmissionOutcome =
   | { ok: true; project: WorkspaceProjectDescriptorPayload }
   | { ok: false; error: string };
 
-/**
- * The three ways a project gets added. Each one records its progress and failure in the flow
- * state and, on success, closes the flow and opens a new workspace for the project.
- */
 export function useAddProjectActions(input: {
   hostId: string | null;
   setState: Dispatch<SetStateAction<AddProjectFlowState>>;
   onClose: () => void;
 }): AddProjectActions {
   const { hostId, setState, onClose } = input;
+  const toast = useToast();
   const client = useHostRuntimeClient(hostId ?? "");
   const openProject = useOpenProject(hostId);
   const cloneGithubProject = useCloneGithubProject(hostId);
@@ -60,7 +64,6 @@ export function useAddProjectActions(input: {
     [hostId],
   );
 
-  /** Runs one submission at a time and opens a new workspace for the project it adds. */
   const run = useCallback(
     async (serverId: string, work: () => Promise<SubmissionOutcome>, fallbackError: string) => {
       if (submissionRef.current) return;
@@ -76,11 +79,33 @@ export function useAddProjectActions(input: {
         outcome = { ok: false, error: message };
       }
       if (!isCurrent()) return;
-      submissionRef.current = null;
       if (!outcome.ok) {
+        submissionRef.current = null;
         setState((state) => failAddProjectSubmission(state, outcome.error));
         return;
       }
+      if (Platform.OS === "android") {
+        let conversation: NavigateToWorkspaceInput | undefined;
+        try {
+          conversation = await prepareProjectConversation(serverId, outcome.project);
+        } catch (error) {
+          // 项目已添加，提示打开对话失败。重新提交会重复克隆或创建目录。
+          if (isCurrent()) {
+            toast.error(error instanceof Error ? error.message : String(error));
+          }
+        }
+        if (!isCurrent()) {
+          return;
+        }
+        submissionRef.current = null;
+        onClose();
+        if (conversation) {
+          navigateToWorkspace(conversation);
+          usePanelStore.getState().showMobileAgent();
+        }
+        return;
+      }
+      submissionRef.current = null;
       onClose();
       usePanelStore.getState().showMobileAgent();
       router.push(
@@ -92,7 +117,7 @@ export function useAddProjectActions(input: {
         }),
       );
     },
-    [onClose, setState],
+    [onClose, setState, toast],
   );
 
   const openFolder = useCallback(

@@ -1,3 +1,8 @@
+import {
+  clearCodexSyncFailure,
+  assertCodexArchiveAllowed,
+  isCodexHandoffPending,
+} from "./codex-handoff.js";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -749,6 +754,8 @@ interface ManagedAgentBase {
    * Kept as `lastError` and an error lifecycle through the turn's end; the next run clears it.
    */
   historySaveError?: string;
+  // 仅属于本次可写连接。刷新和手机查询复用本次核对结果，不把历史冲突混入运行错误。
+  codexHistory?: ProviderHistoryReconcile;
   attention: AttentionState;
   foregroundTurnWaiters: Set<ForegroundTurnWaiter>;
   finalizedForegroundTurnIds: Set<string>;
@@ -1276,10 +1283,6 @@ export class AgentManager {
   private readonly inFlightAgentCloses = new Map<string, Promise<void>>();
   private readonly historySessions = new WeakSet<AgentSession>();
   private readonly reloadedSessionCloses = new WeakMap<AgentSession, Promise<void>>();
-  private readonly runtimeCleanupIdentities = new WeakMap<
-    AgentSession,
-    { readonly openedAt: number }
-  >();
   private readonly collectingRuntimes = new Set<string>();
   private readonly activeProviderSwitches = new Map<
     string,
@@ -3271,6 +3274,9 @@ export class AgentManager {
       handedToRegistration = true;
       const registered = this.registerSession(session, storedConfig, agentId, {
         launchedOptions,
+        ...(handle?.provider === "codex" && this.historySessions.has(existing.session)
+          ? { persistence: handle, importMissingHistory: true }
+          : {}),
         labels: existing.labels,
         metadata: existing.metadata,
         workspaceId: existing.workspaceId,
@@ -3315,27 +3321,51 @@ export class AgentManager {
     }
   }
 
-  /**
-   * Brings in what the provider's own history adds to the agent's owned history, which is never
-   * changed: rows the provider has after the owned conversation are appended as ordinary live rows.
-   * A mismatch in the prompt sequence is reported as `diverged` and changes nothing.
-   */
+  private async reconcileSessionHistory(
+    agentId: string,
+    provider: AgentProvider,
+    session: AgentSession,
+  ) {
+    const history = await this.readProviderHistory(session.streamHistory());
+    const result = await this.timeline.reconcileProviderHistory({ agentId }, history.entries, {
+      codex: provider === "codex",
+      publish: (commits) => {
+        for (const commit of commits) {
+          this.publishTimelineEvent(agentId, historyEvent(provider, commit), commit);
+        }
+      },
+    });
+    this.logger.info({ agentId, result: result.kind }, "agent.provider_history.reconciled");
+    if (result.kind === "diverged") {
+      this.logger.warn({ agentId, reason: result.reason }, "agent.provider_history.diverged");
+    }
+    if (provider === "codex" && (result.kind === "unchanged" || result.kind === "appended")) {
+      const handle = session.describePersistence();
+      if (handle) {
+        clearCodexSyncFailure(this, handle.sessionId);
+      }
+    }
+    return { history, result };
+  }
+
   reconcileProviderHistory(agentId: string): Promise<ProviderHistoryReconcile> {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = this.requireSessionAgent(agentId);
-      const history = await this.readProviderHistory(agent.session.streamHistory());
-      const result = await this.timeline.reconcileProviderHistory({ agentId }, history.entries, {
-        publish: (commits) => {
-          for (const commit of commits) {
-            this.publishTimelineEvent(agentId, historyEvent(agent.provider, commit), commit);
-          }
-        },
-      });
-      this.logger.info({ agentId, result: result.kind }, "agent.provider_history.reconciled");
+      if (agent.provider === "codex" && this.hasInFlightRun(agentId)) {
+        throw new Error("Codex is still running");
+      }
+      const { history, result } = await this.reconcileSessionHistory(
+        agentId,
+        agent.provider,
+        agent.session,
+      );
+      if (agent.provider === "codex") {
+        agent.codexHistory = result.kind === "diverged" ? result : undefined;
+      }
+      if (agent.provider === "codex" && result.kind === "provider_switch_open") {
+        throw new Error("Provider switch is still pending");
+      }
       if (result.kind === "diverged" || result.kind === "rewind_open") {
-        if (result.kind === "diverged") {
-          this.logger.warn({ agentId, reason: result.reason }, "agent.provider_history.diverged");
-        }
         return result;
       }
       if (result.kind === "unchanged") {
@@ -3482,22 +3512,16 @@ export class AgentManager {
     const candidates: RuntimeCleanupCandidate[] = [];
     for (const agent of this.agents.values()) {
       const updatedAt = agent.updatedAt;
-      let identity = this.runtimeCleanupIdentities.get(agent.session);
-      if (!identity) {
-        identity = Object.freeze({ openedAt: Date.now() });
-        this.runtimeCleanupIdentities.set(agent.session, identity);
-      }
       const isEligible = () =>
         this.agents.get(agent.id) === agent &&
         agent.updatedAt === updatedAt &&
         this.runtimeHasNoPendingWork(agent);
       candidates.push({
-        identity,
+        identity: agent.session,
         agentId: agent.id,
         parentAgentId: getParentAgentIdFromLabels(agent.labels) ?? undefined,
         provider: agent.provider,
         sessionId: agent.persistence?.sessionId ?? null,
-        lastActivityAt: Math.max(updatedAt.getTime(), identity.openedAt),
         isEligible,
         canStopRuntime: agent.session.canStopRuntime?.bind(agent.session),
         closeIfEligible: async (revalidate) => {
@@ -3527,6 +3551,11 @@ export class AgentManager {
       agent.activeForegroundTurnId === null &&
       !this.runs.hasRun(agent.id) &&
       !this.providerSwitchReservations.has(agent.id) &&
+      // 接手期间即使没有发送消息，也要保留这条对话的连接，直到历史同步或重试结束。
+      !(
+        agent.persistence?.provider === "codex" &&
+        isCodexHandoffPending(this, agent.persistence.sessionId)
+      ) &&
       !agent.pendingReplacement &&
       agent.pendingPermissions.size === 0 &&
       agent.inFlightPermissionResponses.size === 0 &&
@@ -3639,7 +3668,13 @@ export class AgentManager {
 
   async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, undefined, async () => {
-      if (this.getAgent(agentId)) {
+      // 归档会先写入本地，之后才通知 Codex。必须在取消任务和写入前检查，包括已经释放运行进程的对话。
+      const agent = this.getAgent(agentId);
+      const record = agent ?? (await this.registry?.get(agentId));
+      if (record?.provider === "codex" && record.persistence?.provider === "codex") {
+        await assertCodexArchiveAllowed(this, record.persistence.sessionId);
+      }
+      if (agent) {
         if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
         await this.clearAgentAttentionUnlocked(agentId).catch(() => undefined);
       }
@@ -6557,7 +6592,9 @@ export class AgentManager {
       });
 
       this.assertAcceptingAgentRegistrations();
-      this.runtimeCleanupIdentities.set(session, Object.freeze({ openedAt: Date.now() }));
+      if ("codexHistory" in timelineInit) {
+        managed.codexHistory = timelineInit.codexHistory;
+      }
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       // The agent now runs this launch, so its plugin open describes the running session.
@@ -6694,6 +6731,37 @@ export class AgentManager {
     );
   }
 
+  private async resumeCodexHistory(
+    agentId: string,
+    threadId: string,
+    session: AgentSession,
+    stored: TimelineHead,
+  ) {
+    if (
+      this.historySessions.has(session) ||
+      isCodexHandoffPending(this, threadId) ||
+      stored.rewind ||
+      stored.providerSwitch
+    ) {
+      return { kind: "kept" } as const;
+    }
+    const { history, result } = await this.reconcileSessionHistory(agentId, "codex", session);
+    if (result.kind === "unpublished") {
+      throw result.error;
+    }
+    if (result.kind === "appended") {
+      return {
+        kind: "imported",
+        subagents: history.subagents,
+        codexHistory: { kind: "appended" },
+      } as const;
+    }
+    if (result.kind === "diverged" || result.kind === "unchanged") {
+      return { kind: "kept", codexHistory: result } as const;
+    }
+    return { kind: "kept" } as const;
+  }
+
   /** Initializes or preserves the agent timeline before registration. */
   private async initializeAgentTimelineForRegister(params: {
     agentId: string;
@@ -6711,8 +6779,13 @@ export class AgentManager {
       | undefined;
   }): Promise<
     | { kind: "created" }
-    | { kind: "kept" }
-    | { kind: "imported"; subagents: ProviderSubagentStreamEvent[]; sessionMetrics?: AgentMetric[] }
+    | { kind: "kept"; codexHistory?: ProviderHistoryReconcile }
+    | {
+        kind: "imported";
+        codexHistory?: ProviderHistoryReconcile;
+        subagents: ProviderSubagentStreamEvent[];
+        sessionMetrics?: AgentMetric[];
+      }
   > {
     const { agentId, session, now, inMemory, options } = params;
     const scope: TimelineScope = { agentId };
@@ -6723,7 +6796,15 @@ export class AgentManager {
       });
       return result.kind === "imported" ? { kind: "imported", subagents: [] } : { kind: "kept" };
     }
-    if (await this.timeline.describe(scope)) return { kind: "kept" };
+    const stored = await this.timeline.describe(scope);
+    if (stored) {
+      // 桌面端自行放手时不会经过接手按钮。先补齐历史，避免手机继续发送后留下缺口。
+      const handle = options?.persistence;
+      if (options?.importMissingHistory && handle?.provider === "codex" && !inMemory) {
+        return this.resumeCodexHistory(agentId, handle.sessionId, session, stored);
+      }
+      return { kind: "kept" };
+    }
     if (!options?.importMissingHistory) {
       await this.timeline.create(scope, { timestamp: now.toISOString() }, { inMemory });
       return { kind: "created" };

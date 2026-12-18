@@ -1,3 +1,4 @@
+import { releaseIdleCodexThread } from "./codex-handoff.js";
 import type { CodexImportJob } from "@getpaseo/protocol/messages";
 
 export interface CodexImportCandidate {
@@ -38,6 +39,41 @@ export class CodexSessionImport {
   }
 
   private async run(job: CodexImportJob, deps: CodexImportDependencies): Promise<void> {
+    const pending: Promise<void>[] = [];
+    const waiting: NonNullable<CodexImportJob["waiting"]> = [];
+    function reportError(error: unknown): void {
+      job.error = error instanceof Error ? error.message : String(error);
+    }
+    async function fail(sessionId: string, title: string, error: unknown): Promise<void> {
+      if (await deps.isImported(sessionId)) {
+        job.skipped++;
+        return;
+      }
+      job.failures.push({
+        sessionId,
+        title,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    async function handoff(session: CodexImportCandidate, title: string): Promise<void> {
+      const sessionId = session.providerHandleId;
+      const entry = { sessionId, title };
+      waiting.push(entry);
+      job.waiting = waiting;
+      try {
+        await releaseIdleCodexThread(sessionId, async () => {
+          if (await deps.isImported(sessionId)) {
+            throw new Error("Codex session already imported");
+          }
+        });
+        await deps.import(session);
+        job.imported++;
+      } catch (error) {
+        await fail(sessionId, title, error);
+      } finally {
+        waiting.splice(waiting.indexOf(entry), 1);
+      }
+    }
     try {
       const sessions = await deps.list();
       const unique = [
@@ -55,22 +91,20 @@ export class CodexSessionImport {
           await deps.import(session);
           job.imported++;
         } catch (error) {
-          // A manual import can win the same per-session mutation lane meanwhile.
-          if (await deps.isImported(session.providerHandleId)) {
-            job.skipped++;
+          // 只有占用冲突才交接。单独等待这条对话，不让审批或长任务堵住后续导入。
+          if (error instanceof Error && error.message.includes("already has an active writer")) {
+            pending.push(handoff(session, title).catch(reportError));
           } else {
-            job.failures.push({
-              sessionId: session.providerHandleId,
-              title,
-              error: error instanceof Error ? error.message : String(error),
-            });
+            await fail(session.providerHandleId, title, error);
           }
         }
       }
     } catch (error) {
-      job.error = error instanceof Error ? error.message : String(error);
+      reportError(error);
     } finally {
       job.currentTitle = null;
+      await Promise.all(pending);
+      delete job.waiting;
       job.status = "completed";
     }
   }

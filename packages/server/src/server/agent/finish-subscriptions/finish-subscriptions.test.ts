@@ -503,7 +503,6 @@ test("shutdown during observation setup owns rejection of the already-canceled n
 
 test("remote finish intent protects its caller through registration, observation and delivery", async () => {
   const s = await scenario();
-  let time = 61 * 60_000;
   let collected = false;
   const runtime = {
     identity: {},
@@ -511,7 +510,6 @@ test("remote finish intent protects its caller through registration, observation
     parentAgentId: undefined,
     provider: "test",
     sessionId: "parent",
-    lastActivityAt: 0,
     isEligible: () => !collected,
     closeIfEligible: async (revalidate: () => boolean) => {
       if (!revalidate()) return false;
@@ -522,7 +520,6 @@ test("remote finish intent protects its caller through registration, observation
   const cleanup = createIdleRuntimeCleanup({
     enabled: true,
     logger: createTestLogger(),
-    now: () => time,
     runtimes: () => (collected ? [] : [runtime]),
     isProtected: (agentId) => s.service.hasPendingForCaller(agentId),
     schedule: () => () => {},
@@ -549,9 +546,6 @@ test("remote finish intent protects its caller through registration, observation
   s.delivery.acknowledgments[0]!.resolve("steered");
   await until(() => !s.service.hasPendingForCaller("parent"));
   expect(await s.store.list()).toEqual([]);
-  time = 62 * 60_000;
-  expect((await cleanup.sweep()).collected).toEqual([]);
-  time = 122 * 60_000;
   expect((await cleanup.sweep()).collected).toHaveLength(1);
   await cleanup.close();
 });

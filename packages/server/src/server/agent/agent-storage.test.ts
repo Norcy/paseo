@@ -648,6 +648,26 @@ describe("AgentStorage", () => {
     ]);
   });
 
+  test("keeps each previous Codex thread linked after repeated rewinds and reload", async () => {
+    for (const sessionId of ["original", "edited", "edited", "latest"]) {
+      await storage.applySnapshot(
+        createManagedAgent({ provider: "codex", persistence: { provider: "codex", sessionId } }),
+      );
+    }
+    const reloaded = new AgentStorage(storagePath, createTestLogger());
+    const record = await reloaded.get("agent-test");
+    expect(
+      record?.previousSessions?.map((handle) => {
+        return handle.sessionId;
+      }),
+    ).toEqual(["original", "edited"]);
+    expect(record?.persistence?.sessionId).toBe("latest");
+    await expect(reloaded.listByProviderSession("codex", "original")).resolves.toEqual([]);
+    await expect(
+      reloaded.listByProviderSession("codex", "original", { includePreviousSessions: true }),
+    ).resolves.toMatchObject([{ id: "agent-test" }]);
+  });
+
   test("queries agents by workspace", async () => {
     await storage.applySnapshot(
       createManagedAgent({ id: "workspace-agent", workspaceId: "workspace-1" }),

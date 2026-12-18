@@ -535,7 +535,7 @@ describe("translation resources", () => {
     expect(en.agentList.archiveSheet.runningAgent).toBe(
       "This agent is still running. Archiving it will stop the agent.",
     );
-    expect(en.agentList.archiveSheet.archive).toBe("Archive");
+    expect(en.agentList.archiveSheet.archive).toBe("Archive conversation");
   });
 
   it("includes message utility keys for the Batch 4I migration", () => {

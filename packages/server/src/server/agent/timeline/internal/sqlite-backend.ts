@@ -204,6 +204,60 @@ export class SqliteTimelineBackend implements AgentTimelineBackend {
     return this.database.write((sql) => describe(createScope(sql, scope, seed)));
   }
 
+  retiredPromptIds(scope: TimelineScope): Set<string> {
+    return this.database.read((sql) => {
+      const { id } = requireScope(sql, scope);
+      const ids = new Set<string>();
+      for (const retired of sql.all<RowRecord>(
+        "SELECT row FROM timeline_rows WHERE scope_id=? AND retired_by IS NOT NULL AND item_type='user_message'",
+        id,
+      )) {
+        const row = parseRow(retired);
+        if (row.item.type === "user_message") {
+          const key = row.providerMessageId ?? row.item.messageId;
+          if (key) {
+            ids.add(key);
+          }
+        }
+      }
+      return ids;
+    });
+  }
+
+  backfill(
+    scope: TimelineScope,
+    rows: readonly ProjectedTimelineRow[],
+    firstGap: number,
+    nextSeq: number,
+  ): TimelineHead | null {
+    return this.database.write((sql) => {
+      const record = requireScope(sql, scope);
+      const id = record.id;
+      // 只改最后一次撤回之后的序号。撤回记录、对应文本和已失效的位置都必须保留。
+      if (sql.get("SELECT 1 FROM timeline_retirements WHERE scope_id=? AND seq>=?", id, firstGap)) {
+        return null;
+      }
+      sql.run(
+        "DELETE FROM timeline_text WHERE scope_id=? AND seq_start IN (SELECT seq_start FROM timeline_rows WHERE scope_id=? AND retired_by IS NULL)",
+        id,
+        id,
+      );
+      sql.run("DELETE FROM timeline_rows WHERE scope_id=? AND retired_by IS NULL", id);
+      sql.run(
+        "DELETE FROM timeline_source_ranges WHERE scope_id=? AND row_seq_start IS NOT NULL",
+        id,
+      );
+      // 中间插入后旧游标会指向另一条消息，客户端必须重新拉取。
+      record.epoch = randomUUID();
+      sql.run("UPDATE timeline_scopes SET epoch=? WHERE id=?", record.epoch, id);
+      record.active_count = rows.length;
+      record.active_max_seq_end = 0;
+      record.next_seq = nextSeq;
+      writeProjection(sql, record, rows);
+      return describe(record);
+    });
+  }
+
   delete(scope: TimelineScope): void {
     this.database.write((sql) => {
       if (scope.subagentId === undefined) {
@@ -634,6 +688,16 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
     record.active_count,
     record.active_segment_start_seq,
   )!.id;
+  writeProjection(sql, record, rows);
+  return record;
+}
+
+function writeProjection(
+  sql: WriteSql,
+  record: ScopeRecord,
+  rows: readonly ProjectedTimelineRow[],
+): void {
+  const activeSegmentStartSeq = record.active_segment_start_seq;
   const liveIdentityAt = new Map<string, number>();
   for (const row of rows) {
     const identity = timelineItemIdentity(row.item);
@@ -658,7 +722,6 @@ function createScope(sql: WriteSql, scope: TimelineScope, seed: TimelineSeed): S
     insertSourceRange(sql, record.id, range.startSeq, range.endSeq, range.rowSeqStart);
   }
   saveScopeCounters(sql, record);
-  return record;
 }
 
 /** Folds one source row into the stored projection, mirroring `TimelineProjection.append`. */

@@ -5576,9 +5576,11 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   });
   session.agentManager.getAgent = () => managed;
   session.interruptAgentIfRunning = async () => undefined;
-  session.agentManager.reloadAgentSession = async () => managed;
+  session.agentManager.reloadAgentSession = async () => {
+    return { ...managed, codexHistory: { kind: "diverged", reason: "different prompt" } };
+  };
   session.agentManager.hasStoredHistory = async () => true;
-  session.agentManager.reconcileProviderHistory = async () => ({ kind: "unchanged" });
+  session.agentManager.reconcileProviderHistory = vi.fn();
   session.agentManager.getTimeline = () => [];
   session.agentUpdates.forwardLiveAgent = async () => undefined;
 
@@ -5598,6 +5600,13 @@ test("refresh_agent_request leaves workspace archival independent when its direc
   expect(workspaces.get(workspaceId)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
   expect(projects.get(cwd)?.archivedAt).toBe("2026-03-10T00:00:00.000Z");
   expect(unarchivedWorkspaceIds).toEqual([]);
+  expect(session.agentManager.reconcileProviderHistory).not.toHaveBeenCalled();
+  expect(emitted).toContainEqual(
+    expect.objectContaining({
+      type: "status",
+      payload: expect.objectContaining({ historyDiverged: true }),
+    }),
+  );
   expect(findByType(emitted, "rpc_error")).toBeUndefined();
 });
 

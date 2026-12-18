@@ -148,6 +148,13 @@ export type MaybePromise<T> = T | Promise<T>;
  */
 export interface AgentTimelineBackend {
   create(scope: TimelineScope, seed: TimelineSeed): MaybePromise<TimelineHead>;
+  retiredPromptIds?(scope: TimelineScope): Set<string>;
+  backfill?(
+    scope: TimelineScope,
+    rows: readonly ProjectedTimelineRow[],
+    firstGap: number,
+    nextSeq: number,
+  ): MaybePromise<TimelineHead | null>;
   /** Deleting a root scope deletes every child scope of the agent too, retired ones included. */
   delete(scope: TimelineScope): MaybePromise<void>;
   head(scope: TimelineScope): MaybePromise<TimelineHead | null>;

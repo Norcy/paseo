@@ -1,3 +1,4 @@
+import { assertCodexArchiveAllowed } from "./agent/codex-handoff.js";
 import { commandRunHook } from "./command-run-hook.js";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import { resolve } from "node:path";
@@ -5,7 +6,7 @@ import { resolve } from "node:path";
 import type { Logger } from "pino";
 
 import type { AgentManager } from "./agent/agent-manager.js";
-import type { AgentStorage, StoredAgentRecord } from "./agent/agent-storage.js";
+import type { AgentStorage } from "./agent/agent-storage.js";
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import type { ForgeService } from "../services/forge-service.js";
 import {
@@ -201,6 +202,8 @@ async function archiveByScopeWithPriority(
     const target = await resolveArchiveTarget(dependencies, request.scope);
     const targetWorkspaceIds = target.workspaceIds;
 
+    const plans = await prepareWorkspaceArchives(dependencies, targetWorkspaceIds);
+    checkpoint();
     await stopWorkspaceSetups(dependencies, target.setupWorkspaceIds, request.requestId);
     checkpoint();
 
@@ -219,7 +222,7 @@ async function archiveByScopeWithPriority(
 
       const { archivedAgents, archivedWorkspaceIds } = await archiveTargetRecords(
         dependencies,
-        targetWorkspaceIds,
+        plans,
         { requestId: request.requestId, checkpoint, archivedAt },
       );
       checkpoint();
@@ -503,7 +506,7 @@ async function resolveBackingDirectory(
 
 async function archiveTargetRecords(
   dependencies: ArchiveDependencies,
-  targetWorkspaceIds: string[],
+  plans: WorkspaceArchivePlan[],
   options: {
     requestId: string;
     checkpoint: () => void;
@@ -514,12 +517,9 @@ async function archiveTargetRecords(
   const archivedWorkspaceIds: string[] = [];
 
   const results = await Promise.allSettled(
-    targetWorkspaceIds.map(async (workspaceId) => {
-      const contents = await archiveWorkspaceContents(
-        dependencies,
-        workspaceId,
-        options.archivedAt,
-      );
+    plans.map(async (plan) => {
+      const { workspaceId } = plan;
+      const contents = await archiveWorkspaceContents(dependencies, plan, options.archivedAt);
       // Agents and terminals are down, the record is not: an abort here leaves the workspace
       // listed, and cancellation restores agents carrying this operation stamp.
       options.checkpoint();
@@ -739,44 +739,60 @@ export type ArchiveWorkspaceContentsDependencies = Pick<
   "agentManager" | "agentStorage" | "killTerminalsForWorkspace" | "sessionLogger"
 >;
 
-// Tears down everything OWNED by a single workspace record: its live agents,
-// its persisted-but-not-running agent snapshots, and its terminals. Scoped by
-// workspaceId so a sibling workspace sharing the same directory is untouched.
-// Returns the set of archived agent ids.
+interface WorkspaceArchivePlan {
+  workspaceId: string;
+  archivedAgents: Set<string>;
+  agentIdsToArchive: string[];
+}
+
+// 原归档流程会在单条失败后继续关闭终端、移除目录。先核对全部目标，避免发现占用时已经部分归档。
+export async function prepareWorkspaceArchives(
+  dependencies: Pick<ArchiveDependencies, "agentManager" | "agentStorage">,
+  workspaceIds: string[],
+): Promise<WorkspaceArchivePlan[]> {
+  const live = dependencies.agentManager.listAgents({ includeInternal: true });
+  const plans: WorkspaceArchivePlan[] = [];
+  for (const workspaceId of workspaceIds) {
+    const stored = await dependencies.agentStorage.listByWorkspace(workspaceId);
+    const agents = new Map(
+      stored
+        .filter((record) => {
+          return !record.archivedAt;
+        })
+        .map((record) => {
+          return [record.id, record.persistence] as const;
+        }),
+    );
+    for (const agent of live) {
+      if (agent.workspaceId === workspaceId) {
+        agents.set(agent.id, agent.persistence ?? agents.get(agent.id));
+      }
+    }
+    for (const handle of agents.values()) {
+      if (handle?.provider === "codex") {
+        await assertCodexArchiveAllowed(dependencies.agentManager, handle.sessionId);
+      }
+    }
+    plans.push({
+      workspaceId,
+      agentIdsToArchive: [...agents.keys()],
+      archivedAgents: new Set([
+        ...agents.keys(),
+        ...stored.map((record) => {
+          return record.id;
+        }),
+      ]),
+    });
+  }
+  return plans;
+}
+
 export async function archiveWorkspaceContents(
   dependencies: ArchiveWorkspaceContentsDependencies,
-  workspaceId: string,
-  archivedAt = new Date().toISOString(),
+  plan: WorkspaceArchivePlan,
+  archivedAt: string,
 ): Promise<Set<string>> {
-  const archivedAgents = new Set<string>();
-
-  const liveAgents = dependencies.agentManager
-    .listAgents({ includeInternal: true })
-    .filter((agent) => agent.workspaceId === workspaceId);
-  for (const agent of liveAgents) {
-    archivedAgents.add(agent.id);
-  }
-
-  let storedRecords: StoredAgentRecord[] = [];
-  try {
-    storedRecords = await dependencies.agentStorage.listByWorkspace(workspaceId);
-  } catch (error) {
-    dependencies.sessionLogger?.warn(
-      { err: error, workspaceId },
-      "Failed to list stored agents during workspace archive; continuing",
-    );
-  }
-  const matchingStoredRecords = storedRecords;
-  for (const record of matchingStoredRecords) {
-    archivedAgents.add(record.id);
-  }
-
-  const agentIdsToArchive = [
-    ...new Set([
-      ...liveAgents.map((agent) => agent.id),
-      ...matchingStoredRecords.filter((record) => !record.archivedAt).map((record) => record.id),
-    ]),
-  ];
+  const { workspaceId, archivedAgents, agentIdsToArchive } = plan;
   const [agentResults, [terminalResult]] = await Promise.all([
     Promise.allSettled(
       agentIdsToArchive.map((agentId) =>

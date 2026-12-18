@@ -214,6 +214,7 @@ import type { TerminalProfile } from "@getpaseo/protocol/messages";
 import {
   WorkspaceHeaderMenuDesktop,
   WorkspaceHeaderMenuMobile,
+  ConversationHeaderMenu,
 } from "@/screens/workspace/workspace-header-menu";
 import { PluginHeaderButtons } from "@/plugins";
 import {
@@ -678,16 +679,6 @@ function getHostDisplayName(host: { label?: string | null } | null, fallback: st
   return trimmed ? trimmed : fallback;
 }
 
-function getAgentIdFromTabTarget(target: WorkspaceTabTarget | undefined): string | null {
-  return target?.kind === "agent" ? target.agentId : null;
-}
-
-function getActiveConversationAgentId(
-  tab: { descriptor: { target: WorkspaceTabTarget } } | null | undefined,
-): string | null {
-  return tab ? getAgentIdFromTabTarget(tab.descriptor.target) : null;
-}
-
 function resolveAgentTitle(
   agents: Map<string, { title: string | null }> | undefined,
   agentId: string | null,
@@ -695,11 +686,7 @@ function resolveAgentTitle(
   return agentId ? (agents?.get(agentId)?.title?.trim() ?? null) : null;
 }
 
-function useCompactConversationTitle(
-  serverId: string,
-  tab: { descriptor: { target: WorkspaceTabTarget } } | null | undefined,
-): string | null {
-  const agentId = getActiveConversationAgentId(tab);
+function useCompactConversationTitle(serverId: string, agentId: string | null): string | null {
   return useSessionStore((state) => resolveAgentTitle(state.sessions[serverId]?.agents, agentId));
 }
 
@@ -1626,7 +1613,10 @@ function WorkspaceScreenContent({
 
   const activeTabId = focusedPaneTabState.activeTabId;
   const activeTab = focusedPaneTabState.activeTab;
-  const activeConversationTitle = useCompactConversationTitle(normalizedServerId, activeTab);
+  const activeConversationTitle = useCompactConversationTitle(
+    normalizedServerId,
+    focusedPaneAgentId,
+  );
 
   const tabs = useMemo<WorkspaceTabDescriptor[]>(
     () => focusedPaneTabState.tabs.map((tab) => tab.descriptor),
@@ -3079,53 +3069,80 @@ function WorkspaceScreenContent({
       handleCloseTabById,
     ],
   );
+  const renameConversation = useMemo(() => {
+    if (!isConnected || !client || activeTab?.descriptor.target.kind !== "agent") {
+      return undefined;
+    }
+    return () => {
+      handleRenameTab(activeTab.descriptor);
+    };
+  }, [activeTab, client, handleRenameTab, isConnected]);
   // Without a pane's tabs (above a split) the header carries workspace controls only: split panes
   // keep their tab rails.
   const renderCompactWorkspaceHeader = useCallback(
     (paneTabs: WorkspaceCompactHeaderTabs | null, actionsOnly = false) => {
-      const tabSwitcher = paneTabs ? renderWorkspaceTabSwitcher(paneTabs) : null;
+      const activeTarget = activeTab?.descriptor.target;
+      const isConversation =
+        Platform.OS === "android" &&
+        isMobile &&
+        paneTabs !== null &&
+        (activeTarget?.kind === "agent" || activeTarget?.kind === "draft");
       return (
         <CompactWorkspaceHeader
           headerVariant={actionsOnly ? "full" : "compact"}
           isRouteFocused={isRouteFocused}
           isCompact={isMobile}
-          tabSwitcher={tabSwitcher}
+          tabSwitcher={paneTabs && !isConversation ? renderWorkspaceTabSwitcher(paneTabs) : null}
           inDesktopTitlebar={explorerControls.inDesktopTitlebar}
-          explorerAction={explorerControls.compactAction}
+          explorerAction={isConversation ? null : explorerControls.compactAction}
           isLoading={isWorkspaceHeaderLoading}
           title={resolveCompactConversationTitle(
             Platform.OS,
             activeConversationTitle,
             workspaceHeaderTitle,
           )}
-          subtitle={workspaceHeaderSubtitle}
+          subtitle={isConversation ? undefined : workspaceHeaderSubtitle}
           isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
           serverId={normalizedServerId}
         >
-          <WorkspaceHeaderMenuMobile
-            pane={paneTabs?.actions.pane}
-            onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
-            normalizedServerId={normalizedServerId}
-            normalizedWorkspaceId={normalizedWorkspaceId}
-            scripts={compactHeaderScripts}
-            currentBranchName={currentBranchName}
-            showWorkspaceSetup={showWorkspaceSetup}
-            showCreateBrowserTab={showCreateBrowserTab}
-            createTerminalDisabled={createTerminalDisabled}
-            importAgentDisabled={!canOpenImportSheet}
-            copyPathDisabled={!workspaceDirectory}
-            onCreateTerminalWithProfile={handleCreateTerminalWithProfile}
-            onCreateBrowser={handleCreateBrowserTab}
-            onOpenImportSheet={openImportSheet}
-            onCopyWorkspacePath={handleCopyWorkspacePath}
-            onCopyBranchName={handleCopyBranchName}
-            onOpenSetupTab={handleOpenSetupTab}
-          />
+          {isConversation ? (
+            <ConversationHeaderMenu
+              key={focusedPaneAgentId}
+              serverId={normalizedServerId}
+              agentId={focusedPaneAgentId}
+              onRename={renameConversation}
+              onOpenExplorer={handleToggleExplorerSidebar}
+            />
+          ) : (
+            <WorkspaceHeaderMenuMobile
+              pane={paneTabs?.actions.pane}
+              onExitFocusMode={isFocusModeEnabled ? toggleFocusMode : undefined}
+              normalizedServerId={normalizedServerId}
+              normalizedWorkspaceId={normalizedWorkspaceId}
+              scripts={compactHeaderScripts}
+              currentBranchName={currentBranchName}
+              showWorkspaceSetup={showWorkspaceSetup}
+              showCreateBrowserTab={showCreateBrowserTab}
+              createTerminalDisabled={createTerminalDisabled}
+              importAgentDisabled={!canOpenImportSheet}
+              copyPathDisabled={!workspaceDirectory}
+              onCreateTerminalWithProfile={handleCreateTerminalWithProfile}
+              onCreateBrowser={handleCreateBrowserTab}
+              onOpenImportSheet={openImportSheet}
+              onCopyWorkspacePath={handleCopyWorkspacePath}
+              onCopyBranchName={handleCopyBranchName}
+              onOpenSetupTab={handleOpenSetupTab}
+            />
+          )}
         </CompactWorkspaceHeader>
       );
     },
     [
+      activeTab,
+      renameConversation,
+      focusedPaneAgentId,
       activeConversationTitle,
+      handleToggleExplorerSidebar,
       renderWorkspaceTabSwitcher,
       explorerControls.inDesktopTitlebar,
       explorerControls.compactAction,

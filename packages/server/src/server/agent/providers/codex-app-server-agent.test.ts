@@ -3480,7 +3480,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("reopening an agent whose timeline Paseo still holds does not read Codex history", async () => {
+  test("恢复已有对话时重新核对 Codex 历史且不重复导入", async () => {
     const codex = createReopenableCodexAgent({
       "saved-thread": [
         { id: "turn-1", items: [codexUserItem("user-1", "Hello"), codexAgentItem("Hi there.")] },
@@ -3507,7 +3507,7 @@ describe("Codex app-server provider", () => {
         "thread/read",
         "thread/read",
       ]);
-      expect(historyMethods(1)).toEqual(["thread/loaded/list", "thread/resume"]);
+      expect(historyMethods(1)).toEqual(historyMethods(0));
       expect(await codex.manager.getTimeline(codex.agentId)).toEqual(projected);
     } finally {
       await codex.close();
@@ -10339,6 +10339,40 @@ test("lets idle cleanup release a Codex session after the app-server exits", asy
     appServer.disconnect();
     await expect(session.canStopRuntime()).resolves.toBe(true);
     appServer.assertNoErrors();
+  } finally {
+    await session.close();
+  }
+});
+
+test("reconnects to the saved Codex thread when handoff retries history after process exit", async () => {
+  const first = createFakeCodexAppServer();
+  const replacement = createFakeCodexAppServer();
+  let child = first.child;
+  const session = new CodexAppServerAgentSession(
+    createConfig(),
+    { sessionId: "thread-1" },
+    createTestLogger(),
+    async () => {
+      return child;
+    },
+  );
+  try {
+    await session.connect();
+    first.disconnect();
+    child = replacement.child;
+    await expect
+      .poll(() => {
+        return (session as unknown as CodexTestSession).connectionState;
+      })
+      .toBe("disconnected");
+    await Array.fromAsync(session.streamHistory());
+    expect(replacement.requests()).toContainEqual(
+      expect.objectContaining({
+        method: "thread/resume",
+        params: expect.objectContaining({ threadId: "thread-1" }),
+      }),
+    );
+    replacement.assertNoErrors();
   } finally {
     await session.close();
   }

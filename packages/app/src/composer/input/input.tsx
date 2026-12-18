@@ -363,7 +363,7 @@ function AttachmentDropdown({
         offset={8}
         minWidth={220}
         testID="message-input-attachment-menu"
-        sheetTitle={addAttachmentLabel}
+        sheetTitle={Platform.OS === "android" ? undefined : addAttachmentLabel}
       >
         <AttachmentMenuList items={attachmentMenuItems} />
       </DropdownMenuContent>
