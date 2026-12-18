@@ -3480,7 +3480,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("reopening an agent whose timeline Paseo still holds does not read Codex history", async () => {
+  test("恢复已有对话时重新核对 Codex 历史且不重复导入", async () => {
     const codex = createReopenableCodexAgent({
       "saved-thread": [
         { id: "turn-1", items: [codexUserItem("user-1", "Hello"), codexAgentItem("Hi there.")] },
@@ -3507,7 +3507,7 @@ describe("Codex app-server provider", () => {
         "thread/read",
         "thread/read",
       ]);
-      expect(historyMethods(1)).toEqual(["thread/loaded/list", "thread/resume"]);
+      expect(historyMethods(1)).toEqual(historyMethods(0));
       expect(await codex.manager.getTimeline(codex.agentId)).toEqual(projected);
     } finally {
       await codex.close();
