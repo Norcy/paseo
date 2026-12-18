@@ -39,7 +39,7 @@ deleting the agent, or a provider removing one of its own children, deletes hist
 
 - **Rewind** retires a range of rows. They leave the conversation and stay stored, in the same
   epoch. See [Rewind retires rows](#rewind-retires-rows).
-- **Codex** also checks history on handoff. It can fill gaps between
+- **Codex** also checks history on interactive resume and handoff. It can fill gaps between
   turns when every saved prompt matches a unique provider ID and text in order. Inserting turns
   changes the epoch so clients discard old positions. Retired prompts stay retired.
 - **Other providers** import history only into an agent that has no history.

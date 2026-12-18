@@ -1221,8 +1221,8 @@ test("resuming retries the history import after a stream failure and imports it 
     await manager.closeAgent(agent.id);
     await manager.resumeAgentFromPersistence(handle, { cwd: workdir }, agent.id);
 
-    // The second resume found the history and did not read the provider's again.
-    expect(attempts).toBe(2);
+    // 恢复时核对桌面端新增的消息，之前导入的轮次不能重复。
+    expect(attempts).toBe(3);
     expect(await manager.getTimeline(agent.id)).toEqual([
       { type: "user_message", text: "hello", messageId: "provider-1" },
       { type: "assistant_message", text: "provider history" },

@@ -3268,6 +3268,9 @@ export class AgentManager {
       handedToRegistration = true;
       const registered = this.registerSession(session, storedConfig, agentId, {
         launchedOptions,
+        ...(handle?.provider === "codex" && this.historySessions.has(existing.session)
+          ? { persistence: handle, importMissingHistory: true }
+          : {}),
         labels: existing.labels,
         metadata: existing.metadata,
         workspaceId: existing.workspaceId,
@@ -6704,6 +6707,30 @@ export class AgentManager {
     );
   }
 
+  private async resumeCodexHistory(
+    agentId: string,
+    threadId: string,
+    session: AgentSession,
+    stored: TimelineHead,
+  ): Promise<{ kind: "kept" } | { kind: "imported"; subagents: ProviderSubagentStreamEvent[] }> {
+    if (
+      this.historySessions.has(session) ||
+      isCodexHandoffPending(this, threadId) ||
+      stored.rewind ||
+      stored.providerSwitch
+    ) {
+      return { kind: "kept" };
+    }
+    const { history, result } = await this.reconcileSessionHistory(agentId, "codex", session);
+    if (result.kind === "unpublished") {
+      throw result.error;
+    }
+    if (result.kind === "appended") {
+      return { kind: "imported", subagents: history.subagents };
+    }
+    return { kind: "kept" };
+  }
+
   /** Initializes or preserves the agent timeline before registration. */
   private async initializeAgentTimelineForRegister(params: {
     agentId: string;
@@ -6733,7 +6760,15 @@ export class AgentManager {
       });
       return result.kind === "imported" ? { kind: "imported", subagents: [] } : { kind: "kept" };
     }
-    if (await this.timeline.describe(scope)) return { kind: "kept" };
+    const stored = await this.timeline.describe(scope);
+    if (stored) {
+      // 桌面端自行放手时不会经过接手按钮。先补齐历史，避免手机继续发送后留下缺口。
+      const handle = options?.persistence;
+      if (options?.importMissingHistory && handle?.provider === "codex" && !inMemory) {
+        return this.resumeCodexHistory(agentId, handle.sessionId, session, stored);
+      }
+      return { kind: "kept" };
+    }
     if (!options?.importMissingHistory) {
       await this.timeline.create(scope, { timestamp: now.toISOString() }, { inMemory });
       return { kind: "created" };
