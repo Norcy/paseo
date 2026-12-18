@@ -3312,27 +3312,35 @@ export class AgentManager {
     }
   }
 
-  /**
-   * Brings in what the provider's own history adds to the agent's owned history, which is never
-   * changed: rows the provider has after the owned conversation are appended as ordinary live rows.
-   * A mismatch in the prompt sequence is reported as `diverged` and changes nothing.
-   */
+  private async reconcileSessionHistory(
+    agentId: string,
+    provider: AgentProvider,
+    session: AgentSession,
+  ) {
+    const history = await this.readProviderHistory(session.streamHistory());
+    const result = await this.timeline.reconcileProviderHistory({ agentId }, history.entries, {
+      publish: (commits) => {
+        for (const commit of commits) {
+          this.publishTimelineEvent(agentId, historyEvent(provider, commit), commit);
+        }
+      },
+    });
+    this.logger.info({ agentId, result: result.kind }, "agent.provider_history.reconciled");
+    if (result.kind === "diverged") {
+      this.logger.warn({ agentId, reason: result.reason }, "agent.provider_history.diverged");
+    }
+    return { history, result };
+  }
+
   reconcileProviderHistory(agentId: string): Promise<ProviderHistoryReconcile> {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = this.requireSessionAgent(agentId);
-      const history = await this.readProviderHistory(agent.session.streamHistory());
-      const result = await this.timeline.reconcileProviderHistory({ agentId }, history.entries, {
-        publish: (commits) => {
-          for (const commit of commits) {
-            this.publishTimelineEvent(agentId, historyEvent(agent.provider, commit), commit);
-          }
-        },
-      });
-      this.logger.info({ agentId, result: result.kind }, "agent.provider_history.reconciled");
+      const { history, result } = await this.reconcileSessionHistory(
+        agentId,
+        agent.provider,
+        agent.session,
+      );
       if (result.kind === "diverged" || result.kind === "rewind_open") {
-        if (result.kind === "diverged") {
-          this.logger.warn({ agentId, reason: result.reason }, "agent.provider_history.diverged");
-        }
         return result;
       }
       if (result.kind === "unchanged") {
