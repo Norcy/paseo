@@ -266,6 +266,7 @@ import type { PushNotifications } from "./push/index.js";
 import {
   archivePersistedWorkspaceRecord,
   archiveWorkspaceContents,
+  prepareWorkspaceArchives,
   unarchiveWorkspaceAgents,
 } from "./workspace-archive-service.js";
 import { renameCurrentBranch as renameCurrentBranchDefault } from "../utils/checkout-git.js";
@@ -4557,13 +4558,18 @@ export class Session {
         .filter((workspace) => !workspace.archivedAt)
         .map((workspace) => workspace.workspaceId);
 
+      const plans = await prepareWorkspaceArchives(
+        { agentManager: this.agentManager, agentStorage: this.agentStorage },
+        activeWorkspaceIds,
+      );
       const removedWorkspaceIds: string[] = [];
       this.markWorkspaceArchiving(activeWorkspaceIds, new Date().toISOString());
       try {
         if (activeWorkspaceIds.length > 0) {
           await this.publishWorkspaceArchiveUpdates(activeWorkspaceIds);
         }
-        for (const workspaceId of activeWorkspaceIds) {
+        for (const plan of plans) {
+          const { workspaceId } = plan;
           const archivedAt = new Date().toISOString();
           await archiveWorkspaceContents(
             {
@@ -4573,7 +4579,7 @@ export class Session {
                 this.terminalController.killTerminalsForWorkspace(id),
               sessionLogger: this.sessionLogger,
             },
-            workspaceId,
+            plan,
             archivedAt,
           );
           await this.archiveWorkspaceRecord(workspaceId, archivedAt);
