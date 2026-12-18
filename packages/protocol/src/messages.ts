@@ -1677,6 +1677,7 @@ export const CodexHandoffRequestSchema = z.object({
   requestId: z.string(),
   target: z.enum(["agent", "import"]),
   id: z.string().min(1),
+  syncOnly: z.boolean().optional(),
   start: z.boolean(),
 });
 export const CodexHandoffResponseSchema = z.object({

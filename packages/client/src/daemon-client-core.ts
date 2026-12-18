@@ -4122,9 +4122,9 @@ export class DaemonClientCore {
     return { archivedAt: result.archivedAt };
   }
 
-  async codexHandoff(target: "agent" | "import", id: string, start: boolean) {
+  async codexHandoff(target: "agent" | "import", id: string, start: boolean, syncOnly?: boolean) {
     return this.sendNamespacedCorrelatedSessionRequest<"agent.codex.handoff.response">({
-      message: { type: "agent.codex.handoff.request", target, id, start },
+      message: { type: "agent.codex.handoff.request", target, id, start, syncOnly },
     });
   }
 

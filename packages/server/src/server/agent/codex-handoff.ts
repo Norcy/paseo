@@ -12,6 +12,14 @@ type Result = Omit<
 >;
 const jobs = new WeakMap<object, Map<string, Result>>();
 
+export function clearCodexSyncFailure(owner: object, threadId: string): void {
+  const active = jobs.get(owner);
+  const job = active?.get(threadId);
+  if (job?.status === "failed" && job.phase === "syncing") {
+    active?.delete(threadId);
+  }
+}
+
 export function isCodexHandoffPending(owner: object, threadId: string): boolean {
   return jobs.get(owner)?.get(threadId)?.status === "waiting";
 }
@@ -118,6 +126,7 @@ export async function codexHandoff(
   acquire: () => Promise<void>,
   logger: Logger,
   syncHistory?: () => Promise<void>,
+  syncOnly = false,
 ): Promise<Result> {
   const active = jobs.get(owner) ?? new Map<string, Result>();
   jobs.set(owner, active);
@@ -126,7 +135,7 @@ export async function codexHandoff(
     return previous;
   }
   if (!start) {
-    if (previous?.status === "failed") {
+    if (previous?.status === "failed" && previous.phase !== "syncing") {
       return previous;
     }
     if (target === "import") {
@@ -142,7 +151,16 @@ export async function codexHandoff(
   active.set(threadId, job);
   async function run(): Promise<void> {
     logger.info({ threadId, target }, "codex.handoff.waiting");
-    await releaseIdleCodexThread(threadId, validate);
+    // 手机可能在任务过期后才重试同步。桌面端如果已重新占用，必须由用户重新申请释放。
+    if (syncOnly) {
+      await validate();
+      if ((await desktop(threadId, false)) !== "absent") {
+        job.status = "owned";
+        return;
+      }
+    } else {
+      await releaseIdleCodexThread(threadId, validate);
+    }
     // 桌面端已放手，但并发的命令查询可能仍在恢复旧连接。只重试接手和读取历史，不再释放或发送消息。
     for (let attempt = 1; ; attempt++) {
       job.phase = "acquiring";
@@ -180,7 +198,21 @@ export async function codexHandoff(
   void run()
     .catch((error: unknown) => {
       logger.warn({ threadId, phase: job.phase ?? "waiting", err: error }, "codex.handoff.failed");
-      delete job.phase;
+      // 已取得写入权时保留失败阶段，手机才能区分同步失败和桌面端仍在占用。
+      if (
+        target === "agent" &&
+        error instanceof Error &&
+        error.message.includes("already has an active writer")
+      ) {
+        delete job.phase;
+        job.status = "owned";
+        return;
+      }
+      if (syncOnly) {
+        job.phase = "syncing";
+      } else if (job.phase !== "syncing") {
+        delete job.phase;
+      }
       job.status = "failed";
       job.error = error instanceof Error ? error.message : String(error);
     })

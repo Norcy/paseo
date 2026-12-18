@@ -1601,6 +1601,40 @@ describe("one-click Codex import", () => {
     expect(screen.queryByText("Timed out waiting for Codex to close the thread")).toBeNull();
   });
 
+  it("已接手但历史同步失败时只提示重试同步", async () => {
+    mockHostFeatures.current.codexHandoff = true;
+    bulkRuntime.connected = true;
+    bulkRuntime.client.codexHandoff
+      .mockReset()
+      .mockResolvedValueOnce({ status: "failed", phase: "syncing", error: "history diverged" })
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ status: "ready" });
+    const onReady = vi.fn();
+    render(
+      <CodexHandoff
+        serverId="server-1"
+        id="existing"
+        target="agent"
+        occupied={false}
+        onReady={onReady}
+      />,
+    );
+    const retry = await screen.findByRole("button", { name: "Retry history sync" });
+    expect(screen.queryByText("Release and take over")).toBeNull();
+    fireEvent.click(retry);
+    await screen.findByText(/offline/);
+    fireEvent.click(screen.getByRole("button", { name: "Retry history sync" }));
+    expect(bulkRuntime.client.codexHandoff).toHaveBeenLastCalledWith(
+      "agent",
+      "existing",
+      true,
+      true,
+    );
+    await waitFor(() => {
+      expect(onReady).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("refreshes an existing chat after returning without submitting a second handoff", async () => {
     mockHostFeatures.current.codexHandoff = true;
     bulkRuntime.connected = true;

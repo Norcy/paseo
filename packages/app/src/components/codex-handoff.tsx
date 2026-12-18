@@ -86,9 +86,21 @@ export function CodexHandoff({
   const [status, setStatus] = useState("absent");
   const [error, setError] = useState("");
   const check = useCallback(
-    async function poll(submit: boolean) {
+    async function poll(submit: boolean, syncOnly = false) {
       if (!client || !connected || !supported) {
         return;
+      }
+      function failed(cause?: unknown) {
+        if (cause !== undefined) {
+          setError(cause instanceof Error ? cause.message : String(cause));
+        }
+        if (syncOnly) {
+          setStatus("syncFailed");
+          return;
+        }
+        setStatus((previous) => {
+          return previous === "absent" ? "absent" : "failed";
+        });
       }
       const attempt = ++generation.current;
       clearTimeout(timer.current);
@@ -97,15 +109,20 @@ export function CodexHandoff({
         setStatus("waiting");
       }
       try {
-        const result = await client.codexHandoff(target, id, submit);
+        const result = syncOnly
+          ? await client.codexHandoff(target, id, submit, true)
+          : await client.codexHandoff(target, id, submit);
         if (attempt !== generation.current) {
           return;
         }
         // 普通对话首次查询失败不代表被占用，只有已知占用或申请过才显示解除按钮。
+        if (result.status === "failed" && result.phase === "syncing") {
+          setStatus("syncFailed");
+          setError(t("importSession.bulk.syncFailed"));
+          return;
+        }
         if (result.status === "failed" && !submit) {
-          setStatus((previous) => {
-            return previous === "absent" ? "absent" : "failed";
-          });
+          failed();
         } else {
           setStatus(result.phase ?? result.status);
         }
@@ -116,25 +133,22 @@ export function CodexHandoff({
         );
         if (result.status === "waiting") {
           timer.current = setTimeout(() => {
-            void poll(false);
+            void poll(false, syncOnly);
           }, 1000);
         } else if (result.status === "ready") {
           onReady(id);
         }
       } catch (cause) {
         if (attempt === generation.current) {
-          setError(cause instanceof Error ? cause.message : String(cause));
-          setStatus((previous) => {
-            return previous === "absent" ? "absent" : "failed";
-          });
+          failed(cause);
         }
       }
     },
     [client, connected, supported, target, id, onReady, t],
   );
   const start = useCallback(() => {
-    void check(true);
-  }, [check]);
+    void check(true, status === "syncFailed");
+  }, [check, status]);
   const stop = useCallback(() => {
     generation.current++;
     clearTimeout(timer.current);
@@ -166,6 +180,9 @@ export function CodexHandoff({
   }
   const waiting = status === "waiting" || status === "acquiring" || status === "syncing";
   let label = t("importSession.bulk.handoff");
+  if (status === "syncFailed") {
+    label = t("importSession.bulk.retrySync");
+  }
   if (status === "waiting") {
     label = t("importSession.bulk.waiting");
   }
@@ -181,7 +198,11 @@ export function CodexHandoff({
         <Alert variant="info" description={t("importSession.bulk.occupied")} />
       ) : null}
       {error ? <Alert variant="error" description={error} /> : null}
-      <Button variant="secondary" disabled={waiting} onPress={start}>
+      <Button
+        variant="secondary"
+        disabled={waiting || (status === "syncFailed" && running)}
+        onPress={start}
+      >
         {label}
       </Button>
     </>

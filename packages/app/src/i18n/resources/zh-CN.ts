@@ -508,6 +508,8 @@ export const zhCN: TranslationResources = {
       handoff: "解除占用",
       waiting: "等待 Codex 完成…",
       acquiring: "正在接手…",
+      syncFailed: "Paseo 已接手，历史记录未同步。已有消息已保留。",
+      retrySync: "重试同步历史",
       syncing: "正在同步历史记录…",
       unavailable: "Codex 仍在占用，请检查桌面端转接程序。",
       activeWriter: "此对话正在 Codex 中使用。关闭该对话后再重试。",

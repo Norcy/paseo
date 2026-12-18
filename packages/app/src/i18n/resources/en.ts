@@ -507,6 +507,8 @@ export const en = {
       handoff: "Release and take over",
       waiting: "Waiting for Codex to finish…",
       acquiring: "Taking over…",
+      syncFailed: "Paseo took over. History is out of sync. Your existing messages were kept.",
+      retrySync: "Retry history sync",
       syncing: "Syncing history…",
       unavailable: "Codex is still in use. Check the desktop connection.",
       activeWriter: "This chat is open in Codex. Close it there and retry.",

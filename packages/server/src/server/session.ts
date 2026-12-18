@@ -5683,6 +5683,7 @@ export class Session {
               }
             }
           : undefined,
+        msg.syncOnly,
       );
       this.emit({ type: "agent.codex.handoff.response", payload: { requestId, ...result } });
     } catch (error) {

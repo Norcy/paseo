@@ -1,4 +1,8 @@
-import { assertCodexArchiveAllowed, isCodexHandoffPending } from "./codex-handoff.js";
+import {
+  clearCodexSyncFailure,
+  assertCodexArchiveAllowed,
+  isCodexHandoffPending,
+} from "./codex-handoff.js";
 import type {
   AttachedAgentTool,
   PluginSessionsRuntime,
@@ -3333,17 +3337,29 @@ export class AgentManager {
     if (result.kind === "diverged") {
       this.logger.warn({ agentId, reason: result.reason }, "agent.provider_history.diverged");
     }
+    if (provider === "codex" && (result.kind === "unchanged" || result.kind === "appended")) {
+      const handle = session.describePersistence();
+      if (handle) {
+        clearCodexSyncFailure(this, handle.sessionId);
+      }
+    }
     return { history, result };
   }
 
   reconcileProviderHistory(agentId: string): Promise<ProviderHistoryReconcile> {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = this.requireSessionAgent(agentId);
+      if (agent.provider === "codex" && this.hasInFlightRun(agentId)) {
+        throw new Error("Codex is still running");
+      }
       const { history, result } = await this.reconcileSessionHistory(
         agentId,
         agent.provider,
         agent.session,
       );
+      if (agent.provider === "codex" && result.kind === "provider_switch_open") {
+        throw new Error("Provider switch is still pending");
+      }
       if (result.kind === "diverged" || result.kind === "rewind_open") {
         return result;
       }

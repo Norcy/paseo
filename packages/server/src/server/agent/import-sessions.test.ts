@@ -1431,7 +1431,7 @@ test("one Codex handoff protects only its thread through writer and history retr
     .mockRejectedValueOnce(new Error("Codex app-server request timed out for thread/read"))
     .mockResolvedValue(undefined);
   const validate = vi.fn().mockResolvedValue(undefined);
-  const call = (start: boolean) => {
+  const call = (start: boolean, syncOnly = false) => {
     return codexHandoff(
       owner,
       "test-thread",
@@ -1441,6 +1441,7 @@ test("one Codex handoff protects only its thread through writer and history retr
       acquire,
       createTestLogger(),
       sync,
+      syncOnly,
     );
   };
   const job = await call(true);
@@ -1468,8 +1469,22 @@ test("one Codex handoff protects only its thread through writer and history retr
   sync.mockRejectedValue(new Error("history diverged"));
   const failed = await call(true);
   await vi.waitFor(() => {
-    expect(failed).toEqual({ status: "failed", error: "history diverged" });
+    expect(failed).toEqual({ status: "failed", phase: "syncing", error: "history diverged" });
   });
   expect(sync).toHaveBeenCalledTimes(3);
+  expect(await call(false)).toBe(failed);
+  sync.mockResolvedValueOnce(undefined);
+  const retried = await call(true, true);
+  await vi.waitFor(() => {
+    expect(retried).toEqual({ status: "ready" });
+  });
+  sync.mockRejectedValue(new Error("thread already has an active writer"));
+  const occupied = await call(true, true);
+  await vi.waitFor(
+    () => {
+      expect(occupied).toEqual({ status: "owned" });
+    },
+    { timeout: 4500 },
+  );
   expect(isCodexHandoffPending(owner, "test-thread")).toBe(false);
 });
