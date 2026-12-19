@@ -9,7 +9,7 @@ import type {
   FetchRecentProviderSessionEntry,
 } from "@getpaseo/client/internal/daemon-client";
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CodexHandoff,
   CodexHandoffContext,
@@ -227,6 +227,9 @@ vi.mock("@/components/ui/alert", () => ({
     </div>
   ),
 }));
+vi.mock("@/utils/navigate-to-agent", () => {
+  return { navigateToAgent: vi.fn() };
+});
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => bulkRuntime.client,
   useHostRuntimeIsConnected: () => bulkRuntime.connected,
@@ -1397,9 +1400,16 @@ describe("ImportSessionSheet", () => {
 
 describe("one-click Codex import", () => {
   afterEach(cleanup);
+  beforeEach(() => {
+    bulkRuntime.client.getCodexImport.mockReset().mockResolvedValue({ job: null });
+  });
   const completed = {
     status: "completed",
     total: 3,
+    results: [
+      { sessionId: "a", agentId: "one", title: "New chat", status: "imported", cwd: "/tmp/Paseo" },
+      { sessionId: "b", agentId: "two", title: "Old chat", status: "archived", cwd: "/tmp/Notes" },
+    ],
     imported: 2,
     skipped: 1,
     currentTitle: null,
@@ -1408,18 +1418,21 @@ describe("one-click Codex import", () => {
   };
 
   it("starts on open and shows the imported and skipped counts", async () => {
-    mockHostFeatures.current.codexBulkImport = true;
+    mockHostFeatures.current.codexImportResults = true;
     bulkRuntime.connected = true;
     bulkRuntime.client.startCodexImport.mockResolvedValue(completed);
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
     await screen.findByText("Import finished");
-    expect(screen.getByText("Imported").parentElement?.textContent).toBe("2Imported");
-    expect(screen.getByText("Skipped").parentElement?.textContent).toBe("1Skipped");
+    fireEvent.click(screen.getByText("Imported 2"));
+    expect(screen.getByText("New chat")).not.toBeNull();
+    expect(screen.queryByText("Old chat")).toBeNull();
+    fireEvent.click(screen.getByText("Skipped 1"));
+    expect(screen.getByText("Notes · Archived")).not.toBeNull();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
   it("polls a running host task until completion", async () => {
-    mockHostFeatures.current.codexBulkImport = true;
+    mockHostFeatures.current.codexImportResults = true;
     bulkRuntime.connected = true;
     bulkRuntime.client.startCodexImport.mockResolvedValue({
       ...completed,
@@ -1429,16 +1442,18 @@ describe("one-click Codex import", () => {
       skipped: 0,
       waiting: [{ sessionId: "busy", title: "Active thread" }],
     });
-    bulkRuntime.client.getCodexImport.mockResolvedValue({ job: completed });
+    bulkRuntime.client.getCodexImport
+      .mockResolvedValueOnce({ job: null })
+      .mockResolvedValue({ job: completed });
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
     await screen.findByText("Importing 0 / 3");
-    await screen.findByText("Waiting for Codex to finish…");
+    await screen.findByText("Open in Codex");
     await screen.findByText("Active thread");
     await screen.findByText("Import finished", {}, { timeout: 3000 });
   });
 
   it("keeps failures visible and lets the user retry remaining chats", async () => {
-    mockHostFeatures.current.codexBulkImport = true;
+    mockHostFeatures.current.codexImportResults = true;
     bulkRuntime.connected = true;
     bulkRuntime.client.startCodexImport
       .mockRejectedValueOnce(new Error("Codex unavailable"))
@@ -1450,7 +1465,7 @@ describe("one-click Codex import", () => {
   });
 
   it("shows failure details on demand and translates the Codex writer error", async () => {
-    mockHostFeatures.current.codexBulkImport = true;
+    mockHostFeatures.current.codexImportResults = true;
     bulkRuntime.connected = true;
     bulkRuntime.client.startCodexImport.mockResolvedValue({
       ...completed,
@@ -1465,20 +1480,19 @@ describe("one-click Codex import", () => {
     });
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
 
-    await screen.findByText("Some chats weren’t imported");
-    expect(screen.queryByText("A chat open in Codex")).toBeNull();
-    expect(screen.getByRole("button", { name: "Retry" })).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Show failure reasons" }));
-    expect(screen.getByText("A chat open in Codex")).not.toBeNull();
-    expect(
-      screen.getByText("This chat is open in Codex. Close it there and retry."),
-    ).not.toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Hide failure reasons" }));
-    expect(screen.queryByText("A chat open in Codex")).toBeNull();
+    await screen.findByText("A chat open in Codex");
+    expect(screen.getByText("Open in Codex")).not.toBeNull();
+    fireEvent.click(screen.getByText("Show failure reasons"));
+    expect(screen.getByText(/Failed to resume/)).not.toBeNull();
+    bulkRuntime.client.startCodexImport.mockResolvedValue(completed);
+    fireEvent.click(screen.getByText("Retry failed (1)"));
+    await waitFor(() => {
+      expect(bulkRuntime.client.startCodexImport).toHaveBeenLastCalledWith(["managed-by-codex"]);
+    });
   });
 
   it("requests only the selected chat and automatically shows completion", async () => {
-    mockHostFeatures.current.codexBulkImport = true;
+    mockHostFeatures.current.codexImportResults = true;
     mockHostFeatures.current.codexHandoff = true;
     bulkRuntime.connected = true;
     bulkRuntime.client.startCodexImport.mockReset().mockResolvedValue({
@@ -1492,7 +1506,10 @@ describe("one-click Codex import", () => {
       .mockResolvedValueOnce({ status: "waiting" })
       .mockResolvedValueOnce({ status: "ready" });
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Show failure reasons" }));
+    await screen.findByText("Busy");
+    bulkRuntime.client.getCodexImport.mockResolvedValue({
+      job: { ...completed, imported: 3, skipped: 0 },
+    });
     await waitFor(() => {
       expect(handoff).toHaveBeenCalledWith("import", "target", false);
     });
@@ -1500,10 +1517,10 @@ describe("one-click Codex import", () => {
     fireEvent.click(screen.getByRole("button", { name: "Release and take over" }));
     await screen.findByText("Waiting for Codex to finish…");
     expect(handoff).toHaveBeenCalledWith("import", "target", true);
-    fireEvent.click(screen.getByRole("button", { name: "Hide failure reasons" }));
+
     await screen.findByText("Import finished", {}, { timeout: 3000 });
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-    expect(screen.getByText("Imported").parentElement?.textContent).toBe("3Imported");
+    await screen.findByText("Imported 3", {}, { timeout: 3000 });
     expect(handoff).toHaveBeenLastCalledWith("import", "target", false);
   });
 
@@ -1732,7 +1749,7 @@ describe("one-click Codex import", () => {
   });
 
   it("requires a host update before starting a bulk import", async () => {
-    mockHostFeatures.current.codexBulkImport = false;
+    mockHostFeatures.current.codexImportResults = false;
     bulkRuntime.connected = true;
     bulkRuntime.client.startCodexImport.mockClear();
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);

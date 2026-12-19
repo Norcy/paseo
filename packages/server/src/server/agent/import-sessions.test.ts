@@ -1132,16 +1132,19 @@ test("bulk Codex import skips existing sessions, continues after failure, and re
   const visited: string[] = [];
   const deps = {
     list: async () => [...sessions, sessions[1]!],
-    isImported: async (id: string) => imported.has(id),
+    find: async (id: string) => {
+      return imported.has(id) ? { agentId: id, archived: true } : undefined;
+    },
     import: async (session: { providerHandleId: string }) => {
       visited.push(session.providerHandleId);
       if (session.providerHandleId === "broken" && fail) throw new Error("Missing directory");
       imported.add(session.providerHandleId);
+      return { agentId: session.providerHandleId, createdWorkspace: false };
     },
   };
   expect(importer.start(deps).status).toBe("running");
   await vi.waitFor(() => expect(importer.get()?.status).toBe("completed"));
-  expect(importer.get()).toEqual({
+  expect(importer.get()).toMatchObject({
     status: "completed",
     total: 4,
     imported: 2,
@@ -1150,14 +1153,19 @@ test("bulk Codex import skips existing sessions, continues after failure, and re
     failures: [{ sessionId: "broken", title: "broken", error: "Missing directory" }],
     error: null,
   });
+  expect(importer.get()?.results).toMatchObject([
+    { status: "archived" },
+    { agentId: "first" },
+    { agentId: "last" },
+  ]);
   fail = false;
-  importer.start(deps);
+  importer.start(deps, ["broken"]);
   await vi.waitFor(() => expect(importer.get()?.status).toBe("completed"));
-  expect(importer.get()).toEqual({
+  expect(importer.get()).toMatchObject({
     status: "completed",
     total: 4,
-    imported: 1,
-    skipped: 3,
+    imported: 3,
+    skipped: 1,
     currentTitle: null,
     failures: [],
     error: null,
@@ -1174,7 +1182,15 @@ test("repeated starts share one running host import and listing errors stay visi
         rejectListing = reject;
       }),
   );
-  const deps = { list, isImported: async () => false, import: async () => {} };
+  const deps = {
+    list,
+    find: async () => {
+      return undefined;
+    },
+    import: async () => {
+      throw new Error("unexpected import");
+    },
+  };
   expect(importer.start(deps)).toEqual(importer.start(deps));
   expect(list).toHaveBeenCalledTimes(1);
   rejectListing(new Error("Codex unavailable"));
@@ -1372,14 +1388,15 @@ test.skipIf(process.platform === "win32")(
             return { providerHandleId: id, cwd: home, title: id, firstPromptPreview: null };
           });
         },
-        isImported: async (id) => {
-          return imported.has(id);
+        find: async (id) => {
+          return imported.has(id) ? { agentId: id, archived: false } : undefined;
         },
         import: async ({ providerHandleId: id }) => {
           if (id !== "free" && requests.length < 3) {
             throw new Error("thread already has an active writer");
           }
           imported.add(id);
+          return { agentId: id, createdWorkspace: false };
         },
       });
       await vi.waitFor(() => {
