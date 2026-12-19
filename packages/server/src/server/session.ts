@@ -5653,7 +5653,7 @@ export class Session {
             if (!session) {
               throw new Error("Codex session is no longer available");
             }
-            const { createdWorkspace } = await importProviderSession({
+            const { snapshot, createdWorkspace } = await importProviderSession({
               request: {
                 provider: "codex",
                 providerHandleId: threadId,
@@ -5669,6 +5669,12 @@ export class Session {
             if (createdWorkspace) {
               await this.registerWorkspaceForImportedAgent(createdWorkspace);
             }
+            codexSessionImportForHost(this.agentManager).finishHandoff(
+              threadId,
+              snapshot.id,
+              session.cwd,
+              Boolean(createdWorkspace),
+            );
             return;
           }
           await ensureUnarchivedAgentLoaded(id, {
@@ -5731,58 +5737,65 @@ export class Session {
       });
       return;
     }
-    const job = importer.start({
-      list: async () => {
-        const result = await this.agentManager.listImportableSessions({
-          providerFilter: new Set(["codex"]),
-          all: true,
-          limit: Number.MAX_SAFE_INTEGER,
-        });
-        if (result.providerErrors.length)
-          throw new Error(result.providerErrors.map((entry) => entry.message).join("\n"));
-        return result.sessions.filter((session) => !isMetadataGenerationSession(session));
-      },
-      isImported: async (sessionId) => {
-        return (
-          (
-            await this.agentStorage.listByProviderSession("codex", sessionId, {
-              includePreviousSessions: true,
-            })
-          ).length > 0
-        );
-      },
-      import: async (session) => {
-        if (!(await stat(session.cwd)).isDirectory())
-          throw new Error(`Not a directory: ${session.cwd}`);
-        const { snapshot, createdWorkspace } = await importProviderSession({
-          onlyNew: true,
-          request: {
-            provider: "codex",
-            providerHandleId: session.providerHandleId,
-            cwd: session.cwd,
-            requestId: msg.requestId,
-          },
-          workspaceProvisioning: this.workspaceProvisioning,
-          agentManager: this.agentManager,
-          agentStorage: this.agentStorage,
-          logger: this.sessionLogger,
-        });
-        if (createdWorkspace) await this.registerWorkspaceForImportedAgent(createdWorkspace);
-        const runtime = this.agentManager
-          .getRuntimeCleanupCandidates()
-          .find((candidate) => candidate.agentId === snapshot.id);
-        if (runtime?.isEligible()) {
-          try {
-            if (await runtime.canStopRuntime?.()) await runtime.closeIfEligible(() => true);
-          } catch (error) {
-            this.sessionLogger.warn(
-              { err: error, agentId: snapshot.id },
-              "Failed to release imported Codex runtime",
-            );
+    const job = importer.start(
+      {
+        list: async () => {
+          const result = await this.agentManager.listImportableSessions({
+            providerFilter: new Set(["codex"]),
+            all: true,
+            limit: Number.MAX_SAFE_INTEGER,
+          });
+          if (result.providerErrors.length)
+            throw new Error(result.providerErrors.map((entry) => entry.message).join("\n"));
+          return result.sessions.filter((session) => !isMetadataGenerationSession(session));
+        },
+        find: async (sessionId) => {
+          const records = await this.agentStorage.listByProviderSession("codex", sessionId, {
+            includePreviousSessions: true,
+          });
+          const record =
+            records.find((entry) => {
+              return !entry.archivedAt;
+            }) ?? records[0];
+          if (record) {
+            return { agentId: record.id, archived: Boolean(record.archivedAt) };
           }
-        }
+        },
+        import: async (session) => {
+          if (!(await stat(session.cwd)).isDirectory())
+            throw new Error(`Not a directory: ${session.cwd}`);
+          const { snapshot, createdWorkspace } = await importProviderSession({
+            onlyNew: true,
+            request: {
+              provider: "codex",
+              providerHandleId: session.providerHandleId,
+              cwd: session.cwd,
+              requestId: msg.requestId,
+            },
+            workspaceProvisioning: this.workspaceProvisioning,
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            logger: this.sessionLogger,
+          });
+          if (createdWorkspace) await this.registerWorkspaceForImportedAgent(createdWorkspace);
+          const runtime = this.agentManager
+            .getRuntimeCleanupCandidates()
+            .find((candidate) => candidate.agentId === snapshot.id);
+          if (runtime?.isEligible()) {
+            try {
+              if (await runtime.canStopRuntime?.()) await runtime.closeIfEligible(() => true);
+            } catch (error) {
+              this.sessionLogger.warn(
+                { err: error, agentId: snapshot.id },
+                "Failed to release imported Codex runtime",
+              );
+            }
+          }
+          return { agentId: snapshot.id, createdWorkspace: Boolean(createdWorkspace) };
+        },
       },
-    });
+      msg.retryIds,
+    );
     this.emit({
       type: "agent.codex.import_all.response",
       payload: { requestId: msg.requestId, job },

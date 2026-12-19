@@ -3350,11 +3350,11 @@ export class DaemonClientCore {
     });
   }
 
-  async startCodexImport(): Promise<CodexImportJob> {
+  async startCodexImport(retryIds?: string[]): Promise<CodexImportJob> {
     const requestId = this.createRequestId();
     return this.sendRequest({
       requestId,
-      message: { type: "agent.codex.import_all.request", requestId },
+      message: { type: "agent.codex.import_all.request", requestId, retryIds },
       options: { skipQueue: true },
       select: (msg) =>
         msg.type === "agent.codex.import_all.response" && msg.payload.requestId === requestId
