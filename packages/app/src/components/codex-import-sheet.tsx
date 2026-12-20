@@ -1,3 +1,5 @@
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import ChevronUp from "lucide-react-native/icons/chevron-up";
 import type { Theme } from "@/styles/theme";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
@@ -13,10 +15,12 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useHostFeature } from "@/runtime/host-features";
-import { useHosts, useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 
+const Down = withUnistyles(ChevronDown);
+const Up = withUnistyles(ChevronUp);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
-const spinnerColor = (theme: Theme) => {
+const mutedColor = (theme: Theme) => {
   return { color: theme.colors.foregroundMuted };
 };
 
@@ -32,7 +36,6 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
   const [job, setJob] = useState<CodexImportJob | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  const [filter, setFilter] = useState("all");
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -45,7 +48,6 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
     async (resume: boolean, retryIds?: string[]) => {
       if (!client) return;
       setStarting(true);
-      setFilter("all");
       setError(null);
       try {
         const previous = resume ? (await client.getCodexImport()).job : null;
@@ -148,8 +150,6 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
           {job && !starting ? (
             <ImportResults
               job={job}
-              filter={filter}
-              setFilter={setFilter}
               serverId={serverId}
               onClose={onClose}
               start={start}
@@ -177,7 +177,7 @@ function ImportActions({
   retry: () => void;
 }) {
   const { t } = useTranslation();
-  const count = job?.failures.length;
+  const count = job?.failures.length ?? 0;
   if (job?.error) {
     return <Button onPress={scan}>{t("importSession.bulk.scanAgain")}</Button>;
   }
@@ -187,10 +187,10 @@ function ImportActions({
 
   return (
     <>
-      <Button variant={count ? "ghost" : "default"} onPress={scan}>
+      <Button variant="ghost" onPress={scan}>
         {t("importSession.bulk.scanAgain")}
       </Button>
-      {count ? (
+      {count > 1 ? (
         <Button onPress={retry}>{t("importSession.bulk.retryFailed", { count })}</Button>
       ) : null}
     </>
@@ -199,16 +199,12 @@ function ImportActions({
 
 function ImportResults({
   job,
-  filter,
-  setFilter,
   serverId,
   onClose,
   start,
   refresh,
 }: {
   job: CodexImportJob;
-  filter: string;
-  setFilter: (key: string) => void;
   serverId: string;
   onClose: () => void;
   start: (resume: boolean, ids?: string[]) => Promise<void>;
@@ -216,37 +212,29 @@ function ImportResults({
 }) {
   const { t } = useTranslation();
   const finished = job.status === "completed";
-  const host = useHosts().find((item) => {
-    return item.serverId === serverId;
-  });
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useCallback(() => {
+    setExpanded((value) => {
+      return !value;
+    });
+  }, []);
   const waiting = job.waiting ?? [];
-  const failures = job.failures ?? [];
+  const failures = job.failures;
   const done = job.imported + job.skipped + failures.length;
-  const tabs = [
-    { key: "all", label: t("importSession.bulk.all"), count: done + waiting.length },
-    { key: "imported", label: t("importSession.bulk.imported"), count: job.imported },
-    { key: "skipped", label: t("importSession.bulk.skipped"), count: job.skipped },
-    { key: "failed", label: t("importSession.bulk.failed"), count: failures.length },
-    { key: "pending", label: t("importSession.bulk.pending"), count: waiting.length },
-  ];
-  const selected = tabs.some((tab) => {
-    return tab.key === filter && tab.count;
-  })
-    ? filter
-    : "all";
   const handoff = useHostFeature(serverId, "codexHandoff");
-
-  let progress = t("importSession.bulk.scanning");
-  if (finished) {
-    progress = t("importSession.bulk.completed");
-  } else if (job.total) {
-    progress = t("importSession.bulk.progress", { done, total: job.total });
+  const skipped =
+    job.results?.filter((item) => {
+      return item.status !== "imported";
+    }) ?? [];
+  const archived = skipped.filter((item) => {
+    return item.status === "archived";
+  }).length;
+  let commonReason = "";
+  if (!archived) {
+    commonReason = t("importSession.bulk.allExisting");
+  } else if (archived === skipped.length) {
+    commonReason = t("importSession.bulk.allArchived");
   }
-  const select = (key: string) => {
-    return () => {
-      setFilter(key);
-    };
-  };
   const retryOne = (id: string) => {
     return () => {
       void start(false, [id]);
@@ -258,116 +246,141 @@ function ImportResults({
       navigateToAgent({ serverId, agentId });
     };
   };
+  function resultRow({
+    sessionId,
+    title,
+    cwd,
+    agentId,
+    status,
+    createdWorkspace,
+  }: NonNullable<CodexImportJob["results"]>[number]) {
+    let reason = "";
+    if (createdWorkspace) {
+      reason = t("importSession.bulk.created");
+    } else if (!commonReason && status !== "imported") {
+      reason =
+        status === "archived" ? t("importSession.bulk.archived") : t("importSession.bulk.existing");
+    }
+    return (
+      <PressHighlight key={sessionId} style={styles.row} onPress={openChat(agentId)}>
+        <Text style={styles.title} numberOfLines={2}>
+          {title}
+        </Text>
+        <Text style={styles.project} numberOfLines={2}>
+          {[project(cwd), reason].filter(Boolean).join(" · ")}
+        </Text>
+      </PressHighlight>
+    );
+  }
   return (
     <>
-      <View style={styles.progressRow}>
-        {!finished ? <ThemedLoadingSpinner size="small" uniProps={spinnerColor} /> : null}
-        {host ? <Text style={styles.hint}>{host.label} ·</Text> : null}
-        <Text style={styles.hint}>{progress}</Text>
-      </View>
-      {!finished ? <Text style={styles.hint}>{t("importSession.bulk.background")}</Text> : null}
-      <View style={styles.tabs}>
-        {tabs.map(({ key, label, count }) => {
-          if (!count && key !== "all") {
-            return null;
-          }
-          return (
-            <Button
-              key={key}
-              size="sm"
-              variant={selected === key ? "secondary" : "ghost"}
-              onPress={select(key)}
-            >
-              {label} {count}
-            </Button>
-          );
-        })}
-      </View>
-      {failures.map(({ sessionId, title, error: raw, cwd }) => {
-        const busy = raw.includes("already has an active writer");
-        let reason = raw;
-        if (raw === "Codex session is no longer available") {
-          reason = t("importSession.bulk.missing");
-        } else if (busy) {
-          reason = t("importSession.bulk.occupied");
-        } else if (/ENOENT|Not a directory/.test(raw)) {
-          reason = t("importSession.bulk.directoryUnavailable");
-        } else if (/timeout|timed out/i.test(raw)) {
-          reason = t("importSession.bulk.timeout");
-        }
-        return (
-          <View
-            key={sessionId}
-            style={selected === "all" || selected === "failed" ? styles.row : styles.hidden}
-          >
-            <View style={styles.info}>
-              <Text style={styles.status}>{title}</Text>
-              <Text style={styles.hint}>{[project(cwd), reason].filter(Boolean).join(" · ")}</Text>
-              {reason !== raw ? <ErrorDetails error={raw} /> : null}
-              {busy && handoff && finished ? (
-                <CodexHandoff
-                  serverId={serverId}
-                  target="import"
-                  id={sessionId}
-                  onReady={refresh}
-                  occupied
-                />
-              ) : null}
-            </View>
-            <View>
-              <Text style={styles.failed}>{t("importSession.bulk.failed")}</Text>
-              {finished && failures.length > 1 ? (
-                <Button size="sm" variant="ghost" onPress={retryOne(sessionId)}>
-                  {t("importSession.bulk.retry")}
-                </Button>
-              ) : null}
-            </View>
-          </View>
-        );
-      })}
-      {selected === "all" || selected === "pending"
-        ? waiting.map(({ sessionId, title, cwd }) => {
+      {!finished ? (
+        <View style={styles.progressRow}>
+          <ThemedLoadingSpinner size="small" uniProps={mutedColor} />
+          <Text style={styles.hint}>
+            {job.total
+              ? t("importSession.bulk.progress", { done, total: job.total })
+              : t("importSession.bulk.scanning")}
+          </Text>
+        </View>
+      ) : null}
+      {finished && !job.error && !job.total ? (
+        <Text style={styles.hint}>{t("importSession.bulk.empty")}</Text>
+      ) : null}
+      {failures.length > 0 ? (
+        <View style={styles.group}>
+          <Text style={styles.failed}>
+            {t("importSession.bulk.failed")} {failures.length}
+          </Text>
+          {failures.map(({ sessionId, title, error: raw, cwd }) => {
+            const busy = raw.includes("already has an active writer");
+            let reason = raw;
+            if (raw === "Codex session is no longer available") {
+              reason = t("importSession.bulk.missing");
+            } else if (busy) {
+              reason = t("importSession.bulk.occupied");
+            } else if (/ENOENT|Not a directory/.test(raw)) {
+              reason = t("importSession.bulk.directoryUnavailable");
+            } else if (/timeout|timed out/i.test(raw)) {
+              reason = t("importSession.bulk.timeout");
+            }
             return (
               <View key={sessionId} style={styles.row}>
                 <View style={styles.info}>
                   <Text style={styles.status}>{title}</Text>
                   <Text style={styles.hint}>
-                    {[project(cwd), t("importSession.bulk.occupied")].filter(Boolean).join(" · ")}
+                    {[project(cwd), reason].filter(Boolean).join(" · ")}
                   </Text>
+                  {reason !== raw ? <ErrorDetails error={raw} /> : null}
+                  {busy && handoff && finished ? (
+                    <CodexHandoff
+                      serverId={serverId}
+                      target="import"
+                      id={sessionId}
+                      onReady={refresh}
+                      occupied
+                    />
+                  ) : null}
                 </View>
-                <Text style={styles.hint}>{t("importSession.bulk.pending")}</Text>
+                {finished ? (
+                  <Button size="sm" variant="secondary" onPress={retryOne(sessionId)}>
+                    {t("importSession.bulk.retry")}
+                  </Button>
+                ) : null}
               </View>
             );
-          })
-        : null}
-      {job.results?.map(({ sessionId, title, cwd, status, agentId, createdWorkspace }) => {
-        const imported = status === "imported";
-        if (selected !== "all" && selected !== (imported ? "imported" : "skipped")) {
-          return null;
-        }
-        let reason = "";
-        if (status === "archived") {
-          reason = t("importSession.bulk.archived");
-        } else if (status === "existing") {
-          reason = t("importSession.bulk.existing");
-        } else if (createdWorkspace) {
-          reason = t("importSession.bulk.created");
-        }
-        return (
-          <PressHighlight key={sessionId} style={styles.row} onPress={openChat(agentId)}>
-            <View style={styles.info}>
-              <Text style={styles.status}>{title}</Text>
-              <Text style={styles.hint}>{[project(cwd), reason].filter(Boolean).join(" · ")}</Text>
-            </View>
-            <Text style={imported ? styles.success : styles.hint}>
-              {imported ? t("importSession.bulk.imported") : t("importSession.bulk.skipped")}
+          })}
+        </View>
+      ) : null}
+      {waiting.length > 0 ? (
+        <View style={styles.group}>
+          <Text style={styles.hint}>
+            {t("importSession.bulk.pending")} {waiting.length}
+          </Text>
+          {waiting.map(({ sessionId, title, cwd }) => {
+            return (
+              <View key={sessionId}>
+                <Text style={styles.status}>{title}</Text>
+                <Text style={styles.hint}>
+                  {[project(cwd), t("importSession.bulk.occupied")].filter(Boolean).join(" · ")}
+                </Text>
+              </View>
+            );
+          })}
+        </View>
+      ) : null}
+      {job.imported > 0 ? (
+        <View style={styles.group}>
+          <Text style={styles.hint}>
+            {t("importSession.bulk.imported")} {job.imported}
+          </Text>
+          {job.results
+            ?.filter((item) => {
+              return item.status === "imported";
+            })
+            .map(resultRow)}
+        </View>
+      ) : null}
+      {skipped.length > 0 ? (
+        <View style={styles.group}>
+          <PressHighlight style={styles.row} onPress={toggle}>
+            <Text style={styles.hint}>
+              {t("importSession.bulk.skipped")} {skipped.length}
+              {commonReason && " · " + commonReason}
             </Text>
+            {expanded ? (
+              <Up size={16} uniProps={mutedColor} />
+            ) : (
+              <Down size={16} uniProps={mutedColor} />
+            )}
           </PressHighlight>
-        );
-      })}
+          {expanded ? skipped.map(resultRow) : null}
+        </View>
+      ) : null}
     </>
   );
 }
+
 function project(cwd?: string) {
   return cwd?.split(/[\\/]/).findLast(Boolean) || cwd;
 }
@@ -400,7 +413,6 @@ const styles = StyleSheet.create((theme) => {
   return {
     content: { gap: theme.spacing[3] },
     footer: { justifyContent: "flex-end", gap: theme.spacing[2] },
-    tabs: { flexDirection: "row", flexWrap: "wrap" },
     progressRow: {
       flexDirection: "row",
       alignItems: "center",
@@ -411,19 +423,24 @@ const styles = StyleSheet.create((theme) => {
       flexDirection: "row",
       alignItems: "center",
       gap: theme.spacing[2],
-      paddingTop: theme.spacing[3],
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: theme.colors.border,
+      justifyContent: "space-between",
+      minHeight: theme.spacing[12],
+    },
+    title: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.base },
+    project: { maxWidth: "45%", color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+    group: {
+      gap: theme.spacing[1],
+      paddingBottom: theme.spacing[2],
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: theme.colors.border,
     },
     info: { flex: 1, gap: theme.spacing[1] },
-    hidden: { display: "none" },
     status: {
       color: theme.colors.foreground,
       fontSize: theme.fontSize.base,
       fontWeight: theme.fontWeight.semibold,
     },
     hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-    success: { color: theme.colors.success, fontSize: theme.fontSize.sm },
     failed: { color: theme.colors.destructive, fontSize: theme.fontSize.sm },
   };
 });
