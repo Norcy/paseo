@@ -1999,6 +1999,13 @@ export class AgentManager {
     if (!normalizedConfig.model) {
       return [];
     }
+    return await this.listCommandsForConfig(client, normalizedConfig);
+  }
+
+  private async listCommandsForConfig(
+    client: AgentClient,
+    normalizedConfig: AgentSessionConfig,
+  ): Promise<AgentSlashCommand[]> {
     const available = await client.isAvailable();
     if (!available) {
       throw new Error(

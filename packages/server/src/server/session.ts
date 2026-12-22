@@ -6314,21 +6314,10 @@ export class Session {
             })
           : null;
 
+      let commands;
       if (agent?.session?.listCommands) {
-        const commands = dedupeSlashCommands(await agent.session.listCommands());
-        this.emit({
-          type: "list_commands_response",
-          payload: {
-            agentId,
-            commands,
-            error: null,
-            requestId,
-          },
-        });
-        return;
-      }
-
-      if (!agent && draftConfig) {
+        commands = await agent.session.listCommands();
+      } else if (!agent && draftConfig) {
         const sessionConfig: AgentSessionConfig = {
           provider: draftConfig.provider,
           cwd: expandTilde(draftConfig.cwd),
@@ -6339,14 +6328,14 @@ export class Session {
             : {}),
         };
 
-        const commands = dedupeSlashCommands(
-          await this.agentManager.listDraftCommands(sessionConfig),
-        );
+        commands = await this.agentManager.listDraftCommands(sessionConfig);
+      }
+      if (commands) {
         this.emit({
           type: "list_commands_response",
           payload: {
             agentId,
-            commands,
+            commands: dedupeSlashCommands(commands),
             error: null,
             requestId,
           },
