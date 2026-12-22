@@ -2336,6 +2336,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   threadId: string;
   cwd: string | null;
   readLatestTurn?: boolean;
+  requireCompleteHistory?: boolean;
 }): Promise<CodexThreadHistoryProjection> {
   const timeline: PersistedTimelineEntry[] = [];
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
@@ -2343,6 +2344,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   try {
     const history = await readCodexThreadHistory(params.client, params.threadId, {
       readLatestTurn: params.readLatestTurn,
+      requireCompleteHistory: params.requireCompleteHistory,
     });
     status = history.status;
     await projectCodexThreadHistory(
@@ -2353,7 +2355,9 @@ async function loadCodexThreadHistoryTimeline(params: {
       },
     );
   } catch (error) {
-    if (!(error instanceof CodexThreadHistoryTooLargeError)) throw error;
+    if (params.requireCompleteHistory || !(error instanceof CodexThreadHistoryTooLargeError)) {
+      throw error;
+    }
     // The session stays usable; the row says why the history stops here.
     timeline.push({ item: { type: "notification", level: "warning", message: error.message } });
   }
@@ -3979,7 +3983,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     private readonly goalsEnabled: boolean = false,
     private readonly autoReviewEnabled: boolean = false,
     private readonly agentId?: string,
-    private readonly initialResumePurpose: "interactive" | "history" = "interactive",
+    private readonly initialResumePurpose: "interactive" | "history" | "sync" = "interactive",
     importOptions?: { readImportedSettings: boolean },
   ) {
     this.readImportedSettings = importOptions?.readImportedSettings ?? false;
@@ -4056,7 +4060,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private async establishConnection(): Promise<void> {
-    if (this.initialResumePurpose === "history") {
+    if (this.initialResumePurpose !== "interactive") {
       this.stagedHistory = await this.readArchivedHistory();
       this.connectionState = "history-ready";
       return;
@@ -4556,6 +4560,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       return { timeline: [], providerSubagentEvents: [] };
     }
     const { timeline, subAgentRoutes } = await loadCodexThreadHistoryTimeline({
+      requireCompleteHistory: this.initialResumePurpose === "sync",
       client,
       threadId,
       cwd: this.config.cwd ?? null,
@@ -9078,7 +9083,7 @@ export class CodexAppServerAgentClient implements AgentClient {
       goalsEnabled,
       autoReviewEnabled,
       launchContext?.agentId,
-      options?.purpose ?? "interactive",
+      options?.requireCompleteHistory ? "sync" : (options?.purpose ?? "interactive"),
       { readImportedSettings },
     );
     await session.connect();

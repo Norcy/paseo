@@ -83,7 +83,13 @@ const CodexItemsPageSchema = z
   .passthrough();
 
 const CodexLatestTurnPageSchema = z.object({
-  data: z.array(z.object({ status: z.unknown().optional() })),
+  data: z.array(
+    z.object({
+      id: z.string().optional(),
+      status: z.unknown().optional(),
+      completedAt: z.unknown().optional(),
+    }),
+  ),
 });
 
 /** Codex builds before 0.143 report no history mode; their threads are legacy. */
@@ -134,11 +140,16 @@ function readHistoryStatus(
 export async function readCodexThreadHistory(
   client: CodexThreadHistoryClient,
   threadId: string,
-  options?: { readLatestTurn?: boolean },
+  options?: { readLatestTurn?: boolean; requireCompleteHistory?: boolean },
 ): Promise<CodexThreadHistoryRead> {
   const metadata = await readThreadMetadata(client, threadId);
   if (metadata.historyMode === "paginated") {
     const active = readHistoryStatus(metadata.status);
+    if (options?.requireCompleteHistory) {
+      const latest = await readLatestTurn(client, threadId);
+      assertCompleteTurn(metadata.status, latest);
+      return { rows: readPaginatedHistory(client, threadId, latest?.id ?? null), status: active };
+    }
     return {
       rows: readPaginatedHistory(client, threadId),
       status:
@@ -155,25 +166,44 @@ export async function readCodexThreadHistory(
       `then unarchive the agent.`,
   );
   const { thread } = CodexLegacyThreadReadSchema.parse(response);
+  if (options?.requireCompleteHistory) {
+    assertCompleteTurn(thread.status, thread.turns.at(-1));
+  }
   return {
     rows: readLegacyRows(thread.turns),
     status: readHistoryStatus(thread.status, thread.turns.at(-1)?.status),
   };
 }
 
+// 独立读取正在生成的对话时，Codex 也可能返回没有结束时间的 interrupted。
+// 只要写入了本轮提问，下次核对就会跳过这一轮，导致后续回复无法补齐。
+function assertCompleteTurn(status: unknown, turn?: { status?: unknown; completedAt?: unknown }) {
+  const state = readHistoryStatus(status, turn?.status);
+  if (
+    state === "running" ||
+    (turn && (!state || (state === "canceled" && turn.completedAt == null)))
+  ) {
+    throw new Error("Codex turn is incomplete");
+  }
+}
+
+async function readLatestTurn(client: CodexThreadHistoryClient, threadId: string) {
+  const response = await client.request("thread/turns/list", {
+    threadId,
+    limit: 1,
+    sortDirection: "desc",
+    itemsView: "notLoaded",
+  });
+  const page = CodexLatestTurnPageSchema.parse(response);
+  return page.data[0];
+}
 async function readLatestTurnStatus(
   client: CodexThreadHistoryClient,
   threadId: string,
 ): Promise<CodexHistoryStatus | null> {
   try {
-    const response = await client.request("thread/turns/list", {
-      threadId,
-      limit: 1,
-      sortDirection: "desc",
-      itemsView: "notLoaded",
-    });
-    const page = CodexLatestTurnPageSchema.parse(response);
-    return readHistoryStatus(undefined, page.data[0]?.status);
+    const latest = await readLatestTurn(client, threadId);
+    return readHistoryStatus(undefined, latest?.status);
   } catch {
     // Older Codex builds and stores can reject this optional probe. The
     // recorded parent outcome and the child's timeline still load normally.
@@ -194,7 +224,9 @@ function* readLegacyRows(
 async function* readPaginatedHistory(
   client: CodexThreadHistoryClient,
   threadId: string,
+  expectedLastTurn?: string | null,
 ): AsyncGenerator<CodexHistoryRow> {
+  let lastTurn: string | null = null;
   const seenCursors = new Set<string>();
   let cursor: string | undefined;
   let limit = PAGE_SIZE;
@@ -220,6 +252,7 @@ async function* readPaginatedHistory(
     }
     const page = CodexItemsPageSchema.parse(response);
     for (const row of page.data) {
+      lastTurn = row.turnId;
       yield {
         item: row.item,
         turnId: row.turnId,
@@ -227,7 +260,13 @@ async function* readPaginatedHistory(
         completedAt: row.completedAtMs,
       };
     }
-    if (page.nextCursor == null) return;
+    if (page.nextCursor == null) {
+      // 分页期间可能追加了新一轮，读取前确认的结束状态只适用于原来的最后一轮。
+      if (expectedLastTurn !== undefined && expectedLastTurn !== lastTurn) {
+        throw new Error("Codex turn is incomplete");
+      }
+      return;
+    }
     // Codex's own client guards against a cursor that does not advance.
     if (seenCursors.has(page.nextCursor)) {
       throw new Error(`Codex repeated history cursor for thread ${threadId}`);

@@ -17,6 +17,7 @@ interface CodexImportDependencies {
       cwd: string;
     }) => void,
   ) => Promise<CodexImportCandidate[]>;
+  sync: (agentId: string, session: CodexImportCandidate) => Promise<boolean>;
   find: (sessionId: string) => Promise<{ agentId: string; archived: boolean } | undefined>;
   import: (
     session: CodexImportCandidate,
@@ -91,21 +92,22 @@ export class CodexSessionImport {
     retryIds?: string[],
   ): Promise<void> {
     const results = job.results!;
-    async function skip(session: CodexImportCandidate, title: string) {
+    function linked(
+      session: CodexImportCandidate,
+      title: string,
+      existing: { agentId: string; archived: boolean },
+      updated = false,
+    ) {
       const sessionId = session.providerHandleId;
-      const existing = await deps.find(sessionId);
-      if (!existing) {
-        return false;
-      }
       results.push({
         sessionId,
         title,
         cwd: session.cwd,
         agentId: existing.agentId,
         status: existing.archived ? "archived" : "existing",
+        ...(updated ? { change: "updated" as const } : {}),
       });
       job.skipped++;
-      return true;
     }
     async function add(session: CodexImportCandidate, title: string) {
       const imported = await deps.import(session);
@@ -128,7 +130,9 @@ export class CodexSessionImport {
       title: string,
       error: unknown,
     ): Promise<void> {
-      if (await skip(session, title)) {
+      const existing = await deps.find(session.providerHandleId);
+      if (existing) {
+        linked(session, title, existing);
         return;
       }
       job.failures.push({
@@ -192,10 +196,22 @@ export class CodexSessionImport {
         }
         const title = session.title || session.firstPromptPreview || session.providerHandleId;
         job.currentTitle = title;
-        try {
-          if (await skip(session, title)) {
-            continue;
+        const existing = await deps.find(id);
+        if (existing) {
+          try {
+            const updated = !existing.archived && (await deps.sync(existing.agentId, session));
+            linked(session, title, existing, updated);
+          } catch (error) {
+            job.failures.push({
+              sessionId: id,
+              cwd: session.cwd,
+              title,
+              error: error instanceof Error ? error.message : String(error),
+            });
           }
+          continue;
+        }
+        try {
           await add(session, title);
         } catch (error) {
           // 只有占用冲突才交接。单独等待这条对话，不让审批或长任务堵住后续导入。

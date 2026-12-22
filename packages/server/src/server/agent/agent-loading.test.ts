@@ -589,6 +589,45 @@ test.each(["mode", "thinking", "rewind"])(
 );
 
 test.each(["live", "closed"])(
+  "syncs a %s Codex title with a temporary read-only session",
+  async (residency) => {
+    const root = await mkdtemp(path.join(tmpdir(), "codex-sync-"));
+    const logger = createTestLogger();
+    const storage = new AgentStorage(path.join(root, "agents"), logger);
+    const clients = createTestAgentClients();
+    const client = clients.codex!;
+    const manager = new AgentManager({ clients, registry: storage, logger });
+    try {
+      const agent = await manager.createAgent({ provider: "codex", cwd: root }, undefined, {
+        workspaceId: "workspace-native",
+      });
+      const id = agent.persistence!.sessionId;
+      if (residency === "closed") {
+        await manager.closeAgent(agent.id);
+      }
+      const resume = vi.spyOn(client, "resumeSession");
+      expect(await manager.syncCodexConversation(agent.id, "previous", "Wrong")).toBe(false);
+      expect(resume).not.toHaveBeenCalled();
+      expect(await manager.syncCodexConversation(agent.id, id, "Renamed")).toBe(true);
+      expect(resume.mock.calls[0]?.[3]).toEqual({
+        purpose: "history",
+        requireCompleteHistory: true,
+      });
+      expect((await storage.get(agent.id))?.title).toBe("Renamed");
+      expect(await manager.syncCodexConversation(agent.id, id, null)).toBe(false);
+      expect(Boolean(manager.getAgent(agent.id))).toBe(residency === "live");
+    } finally {
+      for (const agent of manager.listAgents()) {
+        await manager.closeAgent(agent.id);
+      }
+      await manager.flush();
+      await storage.flush();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["live", "closed"])(
   "synchronizes confirmed native archives for %s agents without archiving Codex again",
   async (residency) => {
     const root = await mkdtemp(path.join(tmpdir(), "native-archive-sync-"));

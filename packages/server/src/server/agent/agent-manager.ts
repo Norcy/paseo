@@ -3366,6 +3366,70 @@ export class AgentManager {
     return { history, result };
   }
 
+  async syncCodexConversation(
+    agentId: string,
+    sessionId: string,
+    title: string | null,
+  ): Promise<boolean> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const registry = this.requireRegistry();
+      const record = await registry.get(agentId);
+      // 回退前的线程也能查到同一条对话，只能用当前线程补齐历史，否则会把撤回的消息重新写入。
+      if (
+        !record ||
+        record.archivedAt ||
+        record.provider !== "codex" ||
+        record.persistence?.sessionId !== sessionId ||
+        this.hasInFlightRun(agentId) ||
+        isCodexHandoffPending(this, sessionId)
+      ) {
+        return false;
+      }
+      // 只读会话不会接手桌面端的写入权，也不需要常驻运行进程。
+      const session = await this.requireClient("codex").resumeSession(
+        record.persistence,
+        { cwd: record.cwd },
+        undefined,
+        { purpose: "history", requireCompleteHistory: true },
+      );
+      try {
+        const { result, history } = await this.reconcileSessionHistory(agentId, "codex", session);
+        if (result.kind === "unpublished") {
+          throw result.error;
+        }
+        const live = this.agents.get(agentId);
+        if (live) {
+          live.codexHistory = result.kind === "diverged" ? result : undefined;
+        }
+        if (result.kind === "diverged") {
+          throw new Error(result.reason);
+        }
+        if (result.kind !== "appended" && result.kind !== "unchanged") {
+          throw new Error("Codex history is busy: " + result.kind);
+        }
+        const nextTitle = title?.trim() || record.title;
+        if (result.kind === "unchanged" && nextTitle === record.title) {
+          return false;
+        }
+        if (result.kind === "appended") {
+          await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
+        }
+        if (live) {
+          this.touchUpdatedAt(live);
+          await this.persistSnapshot(live, { title: nextTitle });
+          this.emitState(live, { persist: false });
+        } else {
+          const next = { ...record, title: nextTitle, updatedAt: this.nextStoredUpdatedAt(record) };
+          await registry.upsert(next);
+          this.dispatchStoredAgentState(next);
+        }
+        return true;
+      } finally {
+        await session.close();
+      }
+    });
+  }
+
   reconcileProviderHistory(agentId: string): Promise<ProviderHistoryReconcile> {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = this.requireSessionAgent(agentId);

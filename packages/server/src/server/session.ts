@@ -5762,6 +5762,11 @@ export class Session {
             throw new Error(result.providerErrors.map((entry) => entry.message).join("\n"));
           return result.sessions.filter((session) => !isMetadataGenerationSession(session));
         },
+        sync: async (agentId, session) => {
+          // Codex 未命名时会用首条消息作预览，不能用预览覆盖用户在 Paseo 设置的标题。
+          const title = session.title === session.firstPromptPreview ? null : session.title;
+          return this.agentManager.syncCodexConversation(agentId, session.providerHandleId, title);
+        },
         find: async (sessionId) => {
           const records = await this.agentStorage.listByProviderSession("codex", sessionId, {
             includePreviousSessions: true,

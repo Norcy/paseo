@@ -1119,6 +1119,37 @@ test("importProviderSession requires cwd from the selected provider row", async 
   );
 });
 
+test("manual sync reports archived and updated chats and isolates history failures", async () => {
+  const importer = new CodexSessionImport();
+  importer.start({
+    list: async (onArchived) => {
+      onArchived({ sessionId: "gone", agentId: "gone", title: "Gone", cwd: "/repo" });
+      return ["changed", "conflict", "same"].map((id) => {
+        return { providerHandleId: id, title: id, cwd: "/repo", firstPromptPreview: null };
+      });
+    },
+    find: async (id) => {
+      return { agentId: id, archived: false };
+    },
+    sync: async (id) => {
+      if (id === "conflict") {
+        throw new Error("History mismatch");
+      }
+      return id === "changed";
+    },
+    import: vi.fn(),
+  });
+  await vi.waitFor(() => {
+    expect(importer.get()?.status).toBe("completed");
+  });
+  expect(importer.get()).toMatchObject({
+    total: 4,
+    skipped: 3,
+    results: [{ change: "archived" }, { change: "updated" }, { sessionId: "same" }],
+    failures: [{ sessionId: "conflict", error: "History mismatch" }],
+  });
+});
+
 test("bulk Codex import skips existing sessions, continues after failure, and retries remaining sessions", async () => {
   const importer = new CodexSessionImport();
   const sessions = ["existing", "first", "broken", "last"].map((id) => ({
@@ -1132,6 +1163,7 @@ test("bulk Codex import skips existing sessions, continues after failure, and re
   const visited: string[] = [];
   const deps = {
     list: async () => [...sessions, sessions[1]!],
+    sync: vi.fn(),
     find: async (id: string) => {
       return imported.has(id) ? { agentId: id, archived: true } : undefined;
     },
@@ -1184,6 +1216,7 @@ test("repeated starts share one running host import and listing errors stay visi
   );
   const deps = {
     list,
+    sync: vi.fn(),
     find: async () => {
       return undefined;
     },
@@ -1388,6 +1421,7 @@ test.skipIf(process.platform === "win32")(
             return { providerHandleId: id, cwd: home, title: id, firstPromptPreview: null };
           });
         },
+        sync: vi.fn(),
         find: async (id) => {
           return imported.has(id) ? { agentId: id, archived: false } : undefined;
         },

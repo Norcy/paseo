@@ -4582,6 +4582,7 @@ export const ServerInfoStatusPayloadSchema = z
         importSessionSearch: z.boolean().optional(),
         codexBulkImport: z.boolean().optional(),
         codexImportResults: z.boolean().optional(),
+        codexSync: z.boolean().optional(),
         codexHandoff: z.boolean().optional(),
         // COMPAT(forgeProviders): added in v0.2.0-beta.1. Drop the gate after
         // 2027-01-17 once the supported daemon floor is >= v0.2.0.
