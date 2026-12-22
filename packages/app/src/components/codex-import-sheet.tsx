@@ -30,7 +30,7 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
-  const supported = useHostFeature(serverId, "codexImportResults");
+  const supported = useHostFeature(serverId, "codexSync");
   const lastRetry = useRef<string[] | undefined>(undefined);
   const started = useRef(false);
   const [job, setJob] = useState<CodexImportJob | null>(null);
@@ -68,7 +68,7 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
   useEffect(() => {
     if (!client || !connected || !supported || started.current) return;
     started.current = true;
-    void start(true);
+    void start(false);
   }, [client, connected, supported, start]);
 
   useEffect(() => {
@@ -107,10 +107,6 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
     void start(false);
   }, [start]);
   const retry = useCallback(() => {
-    if (error && !lastRetry.current) {
-      void start(true);
-      return;
-    }
     if (error) {
       void start(false, lastRetry.current);
       return;
@@ -142,7 +138,7 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
         <Alert variant="error" description={t("workspace.terminal.hostDisconnected")} />
       ) : null}
       {connected && !supported ? (
-        <Alert variant="info" description={t("importSession.status.updateHost")} />
+        <Alert variant="info" description={t("importSession.bulk.updateHost")} />
       ) : null}
       {connected && supported ? (
         <>
@@ -224,7 +220,7 @@ function ImportResults({
   const handoff = useHostFeature(serverId, "codexHandoff");
   const skipped =
     job.results?.filter((item) => {
-      return item.status !== "imported";
+      return item.status !== "imported" && !item.change;
     }) ?? [];
   const archived = skipped.filter((item) => {
     return item.status === "archived";
@@ -253,11 +249,12 @@ function ImportResults({
     agentId,
     status,
     createdWorkspace,
+    change,
   }: NonNullable<CodexImportJob["results"]>[number]) {
     let reason = "";
     if (createdWorkspace) {
       reason = t("importSession.bulk.created");
-    } else if (!commonReason && status !== "imported") {
+    } else if (!change && !commonReason && status !== "imported") {
       reason =
         status === "archived" ? t("importSession.bulk.archived") : t("importSession.bulk.existing");
     }
@@ -297,6 +294,8 @@ function ImportResults({
             let reason = raw;
             if (raw === "Codex session is no longer available") {
               reason = t("importSession.bulk.missing");
+            } else if (raw === "Codex turn is incomplete") {
+              reason = t("importSession.bulk.incomplete");
             } else if (busy) {
               reason = t("importSession.bulk.occupied");
             } else if (/ENOENT|Not a directory/.test(raw)) {
@@ -349,18 +348,23 @@ function ImportResults({
           })}
         </View>
       ) : null}
-      {job.imported > 0 ? (
-        <View style={styles.group}>
-          <Text style={styles.hint}>
-            {t("importSession.bulk.imported")} {job.imported}
-          </Text>
-          {job.results
-            ?.filter((item) => {
-              return item.status === "imported";
-            })
-            .map(resultRow)}
-        </View>
-      ) : null}
+      {(["imported", "updated", "archived"] as const).map((group) => {
+        const rows = job.results?.filter((item) => {
+          return group === "imported" ? item.status === "imported" : item.change === group;
+        });
+        const count = group === "imported" ? job.imported : rows?.length;
+        if (!count) {
+          return null;
+        }
+        return (
+          <View key={group} style={styles.group}>
+            <Text style={styles.hint}>
+              {t(`importSession.bulk.${group}`)} {count}
+            </Text>
+            {rows?.map(resultRow)}
+          </View>
+        );
+      })}
       {skipped.length > 0 ? (
         <View style={styles.group}>
           <PressHighlight style={styles.row} onPress={toggle}>

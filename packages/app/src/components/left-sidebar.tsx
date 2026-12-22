@@ -8,7 +8,7 @@ import FolderPlus from "lucide-react-native/icons/folder-plus";
 import GitBranch from "lucide-react-native/icons/git-branch";
 import Server from "lucide-react-native/icons/server";
 import Settings from "lucide-react-native/icons/settings";
-import Import from "lucide-react-native/icons/import";
+import RefreshCw from "lucide-react-native/icons/refresh-cw";
 import { useTranslation } from "react-i18next";
 import {
   memo,
@@ -532,7 +532,7 @@ function SidebarFooter({
               onPress={openCodexImport}
               testID="sidebar-import-codex"
               label={t("importSession.bulk.title")}
-              icon={Import}
+              icon={RefreshCw}
             />
           ) : null}
           {isInline("help") ? <SidebarHelpMenu /> : null}
