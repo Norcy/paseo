@@ -608,9 +608,12 @@ test.each(["live", "closed"])(
         workspaceId: "workspace-native",
       });
       expect(archived.persistence?.sessionId).toBeTruthy();
+      await manager.refreshNativeArchives();
       archivedIds.push(archived.persistence!.sessionId);
       if (residency === "closed") await manager.closeAgent(archived.id);
-      await manager.refreshNativeArchives();
+      const onCodexArchived = vi.fn();
+      await manager.refreshNativeArchives({ onCodexArchived });
+      expect(onCodexArchived).toHaveBeenCalledWith(expect.objectContaining({ id: archived.id }));
       expect(nativeArchive).not.toHaveBeenCalled();
       expect((await storage.get(archived.id))?.archivedAt).toEqual(expect.any(String));
       expect((await storage.get(active.id))?.archivedAt).toBeFalsy();

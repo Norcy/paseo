@@ -1808,9 +1808,12 @@ export class AgentManager {
   private nativeArchiveRefresh?: Promise<void>;
   private nativeArchiveRefreshedAt = 0;
 
-  async refreshNativeArchives(options?: { agentId: string }): Promise<void> {
+  async refreshNativeArchives(options?: {
+    agentId?: string;
+    onCodexArchived?: (record: StoredAgentRecord) => void;
+  }): Promise<void> {
     if (options) {
-      await this.refreshNativeArchivesNow(options.agentId);
+      await this.refreshNativeArchivesNow(options.agentId, options.onCodexArchived);
       return;
     }
     if (this.nativeArchiveRefresh) return this.nativeArchiveRefresh;
@@ -1825,7 +1828,10 @@ export class AgentManager {
     return this.nativeArchiveRefresh;
   }
 
-  private async refreshNativeArchivesNow(agentId?: string): Promise<void> {
+  private async refreshNativeArchivesNow(
+    agentId?: string,
+    onCodexArchived?: (record: StoredAgentRecord) => void,
+  ): Promise<void> {
     const registry = this.requireRegistry();
     let records: StoredAgentRecord[];
     if (agentId) {
@@ -1836,6 +1842,9 @@ export class AgentManager {
     }
     await Promise.all(
       Array.from(this.clients, async ([provider, client]) => {
+        if (onCodexArchived && provider !== "codex") {
+          return;
+        }
         const candidates = records.filter(
           (record) => record.provider === provider && record.persistence && !record.internal,
         );
@@ -1854,16 +1863,25 @@ export class AgentManager {
                 current.persistence?.sessionId !== record.persistence!.sessionId
               )
                 return;
-              await this.archiveSnapshotUnlocked(record.id, new Date().toISOString(), true);
+              const archivedRecord = await this.archiveSnapshotUnlocked(
+                record.id,
+                new Date().toISOString(),
+                true,
+              );
+              onCodexArchived?.(archivedRecord);
             });
           }
         } catch (err) {
-          if (agentId) throw err;
+          if (agentId || onCodexArchived) {
+            throw err;
+          }
           this.logger.warn({ err, provider }, "Failed to synchronize native archives");
         }
       }),
     );
-    if (!agentId) this.nativeArchiveRefreshedAt = Date.now();
+    if (!agentId && !onCodexArchived) {
+      this.nativeArchiveRefreshedAt = Date.now();
+    }
   }
 
   async listImportableSessions(

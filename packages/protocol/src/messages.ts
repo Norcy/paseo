@@ -1669,6 +1669,7 @@ export const CodexImportJobSchema = z.object({
         cwd: z.string(),
         agentId: z.string(),
         status: z.enum(["imported", "existing", "archived"]),
+        change: z.enum(["updated", "archived"]).optional(),
         createdWorkspace: z.boolean().optional(),
       }),
     )

@@ -9,7 +9,14 @@ export interface CodexImportCandidate {
 }
 
 interface CodexImportDependencies {
-  list: () => Promise<CodexImportCandidate[]>;
+  list: (
+    onArchived: (result: {
+      agentId: string;
+      sessionId: string;
+      title: string;
+      cwd: string;
+    }) => void,
+  ) => Promise<CodexImportCandidate[]>;
   find: (sessionId: string) => Promise<{ agentId: string; archived: boolean } | undefined>;
   import: (
     session: CodexImportCandidate,
@@ -150,7 +157,11 @@ export class CodexSessionImport {
       }
     }
     try {
-      const sessions = await deps.list();
+      const sessions = await deps.list((record) => {
+        results.push({ ...record, status: "archived", change: "archived" });
+        job.skipped++;
+        job.total++;
+      });
       const unique = new Map(
         sessions.map((session) => {
           return [session.providerHandleId, session];
@@ -159,7 +170,7 @@ export class CodexSessionImport {
       // 重试时沿用上次的成功和跳过记录，只重新处理选中的失败项。
       const ids = new Set(retryIds ?? unique.keys());
       if (!retryIds) {
-        job.total = unique.size;
+        job.total += unique.size;
       }
       for (const id of ids) {
         const session = unique.get(id);

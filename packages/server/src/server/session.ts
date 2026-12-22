@@ -5739,7 +5739,20 @@ export class Session {
     }
     const job = importer.start(
       {
-        list: async () => {
+        list: async (onArchived) => {
+          if (!msg.retryIds) {
+            await this.agentManager.refreshNativeArchives({
+              onCodexArchived: (record) => {
+                const sessionId = record.persistence!.sessionId;
+                onArchived({
+                  agentId: record.id,
+                  sessionId,
+                  cwd: record.cwd,
+                  title: record.title || sessionId,
+                });
+              },
+            });
+          }
           const result = await this.agentManager.listImportableSessions({
             providerFilter: new Set(["codex"]),
             all: true,
