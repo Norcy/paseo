@@ -380,6 +380,10 @@ async function resolveResumePurpose(
   if (!record) return requested ?? "interactive";
   if (record.archivedAt) return "history";
   if (requested !== "history") return "interactive";
+  // Codex 桌面端空闲时也可能持有写入锁。首次补读历史时，即使工作目录存在也不能接手对话。
+  if (record.provider === "codex") {
+    return "history";
+  }
   try {
     await stat(cwd);
     return "interactive";
@@ -5041,7 +5045,7 @@ export class AgentManager {
     }
   }
 
-  private async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
+  async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       await this.runLifecycleMutation(agentId, () =>

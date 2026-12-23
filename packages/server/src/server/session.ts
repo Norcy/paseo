@@ -5682,6 +5682,8 @@ export class Session {
             agentStorage: this.agentStorage,
             logger: this.sessionLogger,
           });
+          // 已加载的对话可能只读，接手时须先取得写入权，再同步桌面端的最后几轮消息。
+          await this.agentManager.ensureInteractiveSession(id);
         },
         this.sessionLogger,
         target === "agent"

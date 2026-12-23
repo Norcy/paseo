@@ -245,7 +245,7 @@ test("reads stored history without starting or requiring the provider, and impor
   if (!baseClient) {
     throw new Error("expected Codex test client");
   }
-  let resumes = 0;
+  const purposes: Array<AgentResumeSessionOptions | undefined> = [];
   const client: AgentClient = {
     provider: baseClient.provider,
     capabilities: baseClient.capabilities,
@@ -255,9 +255,10 @@ test("reads stored history without starting or requiring the provider, and impor
       handle: AgentPersistenceHandle,
       overrides?: Partial<AgentSessionConfig>,
       launchContext?: AgentLaunchContext,
+      options?: AgentResumeSessionOptions,
     ) => {
-      resumes += 1;
-      return await baseClient.resumeSession(handle, overrides, launchContext);
+      purposes.push(options);
+      return await baseClient.resumeSession(handle, overrides, launchContext, options);
     },
     fetchCatalog: async (options) => await baseClient.fetchCatalog(options),
     isAvailable: async () => await baseClient.isAvailable(),
@@ -299,7 +300,7 @@ test("reads stored history without starting or requiring the provider, and impor
         validProviders: [],
       }),
     ).resolves.toMatchObject({ kind: "stored", record: { id: agentId } });
-    expect(resumes).toBe(0);
+    expect(purposes).toEqual([]);
 
     // A restarted daemon has no history in memory; the provider's own history is imported,
     // which needs the provider.
@@ -318,10 +319,15 @@ test("reads stored history without starting or requiring the provider, and impor
       logger,
     });
     expect(loaded).toMatchObject({ kind: "live", agent: { id: agentId } });
-    expect(resumes).toBe(1);
+    expect(purposes).toEqual([{ purpose: "history" }]);
     expect((await restarted.getTimeline(agentId)).map((item) => item.type)).toEqual(
       transcript.map((item) => item.type),
     );
+
+    await restarted.listCodexCommands((await storage.get(agentId))!);
+    expect(purposes).toEqual([{ purpose: "history" }]);
+    await restarted.ensureInteractiveSession(agentId);
+    expect(purposes).toEqual([{ purpose: "history" }, undefined]);
 
     await expect(
       loadAgentHistory("00000000-0000-4000-8000-000000000602", {
