@@ -1,4 +1,5 @@
 import type { AttachedAgentTool, PluginSessionsRuntime } from "../plugins/agent-tools.js";
+import { codexHandoff } from "./codex-handoff.js";
 import { createIdleRuntimeCleanup } from "./idle-runtime-cleanup/index.js";
 import {
   prepareAgentMessage,
@@ -11942,6 +11943,44 @@ test("fires onAgentArchived for stored-only snapshot archives", async () => {
 
   await manager.archiveSnapshot(storedOnly.id, new Date().toISOString());
   expect(archivedIds).toEqual([storedOnly.id]);
+});
+
+test("归档时释放前先检查级联子对话是否正在接手", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "codex-archive-child-"));
+  const client = new NativeArchiveRecordingClient();
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const parent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: "a",
+  });
+  const child = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: "a",
+    labels: { [PARENT_AGENT_ID_LABEL]: parent.id },
+  });
+  const pending = deferred<void>();
+  try {
+    await codexHandoff(
+      manager,
+      child.persistence!.sessionId,
+      true,
+      "agent",
+      async () => {
+        await pending.promise;
+        throw new Error("cancel");
+      },
+      vi.fn(),
+      logger,
+    );
+    await expect(manager.archiveAgentForClient(parent.id)).rejects.toThrow("正在接手");
+    expect(client.archivedHandles).toEqual([]);
+    expect((await storage.get(parent.id))?.archivedAt).toBeFalsy();
+  } finally {
+    pending.resolve();
+    await manager.closeAgent(child.id);
+    await manager.closeAgent(parent.id);
+    await manager.flush();
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
 
 test("native archive and restore release the loaded session writer", async () => {

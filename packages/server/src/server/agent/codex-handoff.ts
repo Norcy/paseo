@@ -28,9 +28,10 @@ export async function assertCodexArchiveAllowed(owner: object, threadId: string)
   if (isCodexHandoffPending(owner, threadId)) {
     throw new Error("正在接手这条对话，请在接手完成后归档");
   }
-  const state = await desktop(threadId, false);
-  if (state !== "absent" || isCodexHandoffPending(owner, threadId)) {
-    throw new Error("Codex 正在占用这条对话，请先在对话中解除占用");
+  // 归档是一次请求，不能像后台接手任务那样无限等待，否则客户端超时后仍可能归档。
+  const state = await requestIdleRelease(threadId);
+  if ((state !== "absent" && state !== "released") || isCodexHandoffPending(owner, threadId)) {
+    throw new Error("Codex 正在处理任务或等待审批，请稍后重试归档");
   }
 }
 

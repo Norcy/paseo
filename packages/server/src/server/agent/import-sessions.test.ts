@@ -1296,6 +1296,30 @@ test("a delayed Codex handoff cannot restore an archived import", async () => {
   expect(harness.resumeAttempts).toBe(0);
 });
 
+test.skipIf(process.platform === "win32")("归档时释放空闲桌面端，不中断排队任务", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "ho-"));
+  const dir = path.join(home, ".paseo", "codex-handoff");
+  mkdirSync(dir, { recursive: true });
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.method + " " + req.url);
+    res.end(req.url === "/idle" ? "released" : "waiting");
+  });
+  server.listen(path.join(dir, "1.sock"));
+  await once(server, "listening");
+  vi.stubEnv("HOME", home);
+  try {
+    const owner = {};
+    await assertCodexArchiveAllowed(owner, "idle");
+    await expect(assertCodexArchiveAllowed(owner, "busy")).rejects.toThrow("稍后重试归档");
+    expect(requests).toEqual(["POST /idle", "POST /busy"]);
+  } finally {
+    vi.unstubAllEnvs();
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(process.platform === "win32")(
   "Codex handoff rechecks ownership before release and shares requests across clients",
   async () => {
@@ -1325,7 +1349,7 @@ test.skipIf(process.platform === "win32")(
         return codexHandoff(owner, "thread", start, "agent", validate, acquire, createTestLogger());
       };
       expect(await call(false)).toEqual({ status: "owned" });
-      await expect(assertCodexArchiveAllowed(owner, "thread")).rejects.toThrow("解除占用");
+      await expect(assertCodexArchiveAllowed(owner, "thread")).rejects.toThrow("稍后重试归档");
       await assertCodexArchiveAllowed(owner, "new");
       expect(await call(true)).toEqual({ status: "waiting" });
       await expect(assertCodexArchiveAllowed(owner, "thread")).rejects.toThrow("正在接手");
@@ -1336,7 +1360,7 @@ test.skipIf(process.platform === "win32")(
         },
         { timeout: 3000 },
       );
-      expect(methods).toEqual(["GET", "GET", "GET", "POST"]);
+      expect(methods).toEqual(["GET", "POST", "POST", "POST"]);
       expect(acquire).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();

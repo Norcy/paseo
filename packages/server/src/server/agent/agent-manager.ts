@@ -3782,11 +3782,30 @@ export class AgentManager {
 
   async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, undefined, async () => {
-      // 归档会先写入本地，之后才通知 Codex。必须在取消任务和写入前检查，包括已经释放运行进程的对话。
+      // 先检查桌面端占用，避免归档被拒绝时已经取消了当前任务。
       const agent = this.getAgent(agentId);
       const record = agent ?? (await this.registry?.get(agentId));
-      if (record?.provider === "codex" && record.persistence?.provider === "codex") {
-        await assertCodexArchiveAllowed(this, record.persistence.sessionId);
+      if (record && this.registry) {
+        // 父对话落盘后才会逐层归档子对话，提前检查整条链，避免子对话忙时只归档了父对话。
+        // 跨工作区和独立打开的子对话只解除关联，不应释放它们的写入权。
+        const active = await this.registry.listActive();
+        const targets = new Map<
+          string,
+          Pick<StoredAgentRecord, "id" | "workspaceId" | "persistence">
+        >([[agentId, record]]);
+        for (const target of targets.values()) {
+          if (target.persistence?.provider === "codex") {
+            await assertCodexArchiveAllowed(this, target.persistence.sessionId);
+          }
+          for (const child of active) {
+            if (
+              child.labels[PARENT_AGENT_ID_LABEL] === target.id &&
+              !shouldDetachFromArchivedParent(target, child)
+            ) {
+              targets.set(child.id, child);
+            }
+          }
+        }
       }
       if (agent) {
         if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
