@@ -3693,6 +3693,37 @@ describe("Codex app-server provider", () => {
     appServer.assertNoErrors();
   });
 
+  test("只在当前连接归档匹配的 Codex 线程", async () => {
+    const archive = vi.fn().mockResolvedValue({});
+    const server = createFakeCodexAppServer({ "thread/archive": archive });
+    const session =
+      await createProviderWithFakeAppServer(server).resumeSession(archivedThreadHandle());
+    try {
+      expect(await session.archiveCurrentThread!("other")).toBe(false);
+      expect(await session.archiveCurrentThread!("archived-thread-id")).toBe(true);
+      expect(archive).toHaveBeenCalledTimes(1);
+      expect(archive.mock.calls[0][0]).toEqual({ threadId: "archived-thread-id" });
+    } finally {
+      await session.close();
+    }
+  });
+
+  test.each([true, false])("Codex 找不到记录时核实是否已归档 %s", async (archived) => {
+    const server = createFakeCodexAppServer({
+      "thread/archive": async () => {
+        throw new Error("no rollout found for thread id saved");
+      },
+    });
+    const provider = createProviderWithFakeAppServer(server);
+    vi.spyOn(provider, "listArchivedSessionIds").mockResolvedValue(archived ? ["saved"] : []);
+    const result = provider.archiveNativeSession({ provider: "codex", sessionId: "saved" });
+    if (archived) {
+      await expect(result).resolves.toBeUndefined();
+    } else {
+      await expect(result).rejects.toThrow("no rollout found");
+    }
+  });
+
   test("archives the persisted native thread without opening an interactive session", async () => {
     const threadRequests: Array<{ method: string; params: unknown }> = [];
     const appServer = createFakeCodexAppServer({
@@ -10365,6 +10396,7 @@ test("reconnects to the saved Codex thread when handoff retries history after pr
         return (session as unknown as CodexTestSession).connectionState;
       })
       .toBe("disconnected");
+    expect(await session.archiveCurrentThread("thread-1")).toBe(false);
     await Array.fromAsync(session.streamHistory());
     expect(replacement.requests()).toContainEqual(
       expect.objectContaining({

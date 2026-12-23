@@ -10,6 +10,9 @@ type Result = Omit<
   Extract<SessionOutboundMessage, { type: "agent.codex.handoff.response" }>["payload"],
   "requestId"
 >;
+// 工作区可以忽略终端清理失败，但不能在 Codex 归档失败后继续移除项目目录。
+export class CodexArchiveError extends Error {}
+
 const jobs = new WeakMap<object, Map<string, Result>>();
 
 export function clearCodexSyncFailure(owner: object, threadId: string): void {
@@ -28,9 +31,10 @@ export async function assertCodexArchiveAllowed(owner: object, threadId: string)
   if (isCodexHandoffPending(owner, threadId)) {
     throw new Error("正在接手这条对话，请在接手完成后归档");
   }
-  const state = await desktop(threadId, false);
-  if (state !== "absent" || isCodexHandoffPending(owner, threadId)) {
-    throw new Error("Codex 正在占用这条对话，请先在对话中解除占用");
+  // 归档是一次请求，不能像后台接手任务那样无限等待，否则客户端超时后仍可能归档。
+  const state = await requestIdleRelease(threadId);
+  if ((state !== "absent" && state !== "released") || isCodexHandoffPending(owner, threadId)) {
+    throw new Error("Codex 正在处理任务或等待审批，请稍后重试归档");
   }
 }
 
@@ -90,6 +94,20 @@ async function desktop(threadId: string, release: boolean): Promise<string> {
   return "absent";
 }
 
+async function requestIdleRelease(threadId: string): Promise<string> {
+  // 桌面端已接受释放请求，但关闭通知可能迟到。只复查占用，不能再次释放或把仍在占用的对话当作成功。
+  return await desktop(threadId, true).catch(async (error: unknown) => {
+    if (
+      error instanceof Error &&
+      error.message === "Timed out waiting for Codex to close the thread" &&
+      (await desktop(threadId, false)) === "absent"
+    ) {
+      return "absent";
+    }
+    throw error;
+  });
+}
+
 export async function releaseIdleCodexThread(
   threadId: string,
   validate: () => Promise<void>,
@@ -97,17 +115,7 @@ export async function releaseIdleCodexThread(
   for (;;) {
     // 等待期间原对话可能已归档或切换提供商，先核对再让桌面端放手。
     await validate();
-    // 桌面端已接受释放请求，但关闭通知可能迟到。只复查占用，不能再次释放或把仍在占用的对话当作成功。
-    const state = await desktop(threadId, true).catch(async (error: unknown) => {
-      if (
-        error instanceof Error &&
-        error.message === "Timed out waiting for Codex to close the thread" &&
-        (await desktop(threadId, false)) === "absent"
-      ) {
-        return "absent";
-      }
-      throw error;
-    });
+    const state = await requestIdleRelease(threadId);
     if (state !== "waiting") {
       break;
     }
@@ -198,9 +206,10 @@ export async function codexHandoff(
   void run()
     .catch((error: unknown) => {
       logger.warn({ threadId, phase: job.phase ?? "waiting", err: error }, "codex.handoff.failed");
-      // 已取得写入权时保留失败阶段，手机才能区分同步失败和桌面端仍在占用。
+      // 仅重试同步或进入同步后重新被占用才退回 owned；首次接手在获取写入权时仍报占用须返回失败。
       if (
         target === "agent" &&
+        (syncOnly || job.phase === "syncing") &&
         error instanceof Error &&
         error.message.includes("already has an active writer")
       ) {

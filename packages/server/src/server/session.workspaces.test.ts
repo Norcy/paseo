@@ -10356,6 +10356,7 @@ test("bulk Codex import runs independently of its start request and exposes list
     job: { status: "running" },
   });
   await session.handleMessage({ type: "agent.codex.import_all.request", requestId: "bulk-repeat" });
+  await waitForImmediate();
   expect(listImportableSessions).toHaveBeenCalledTimes(1);
   listing.resolve({
     sessions: [],
@@ -10372,6 +10373,7 @@ test("bulk Codex import runs independently of its start request and exposes list
       skipped: 0,
       currentTitle: null,
       failures: [],
+      results: [],
       error: "Codex unavailable",
     },
   });

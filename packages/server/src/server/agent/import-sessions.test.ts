@@ -1119,6 +1119,37 @@ test("importProviderSession requires cwd from the selected provider row", async 
   );
 });
 
+test("manual sync reports archived and updated chats and isolates history failures", async () => {
+  const importer = new CodexSessionImport();
+  importer.start({
+    list: async (onArchived) => {
+      onArchived({ sessionId: "gone", agentId: "gone", title: "Gone", cwd: "/repo" });
+      return ["changed", "conflict", "same"].map((id) => {
+        return { providerHandleId: id, title: id, cwd: "/repo", firstPromptPreview: null };
+      });
+    },
+    find: async (id) => {
+      return { agentId: id, archived: false };
+    },
+    sync: async (id) => {
+      if (id === "conflict") {
+        throw new Error("History mismatch");
+      }
+      return id === "changed";
+    },
+    import: vi.fn(),
+  });
+  await vi.waitFor(() => {
+    expect(importer.get()?.status).toBe("completed");
+  });
+  expect(importer.get()).toMatchObject({
+    total: 4,
+    skipped: 3,
+    results: [{ change: "archived" }, { change: "updated" }, { sessionId: "same" }],
+    failures: [{ sessionId: "conflict", error: "History mismatch" }],
+  });
+});
+
 test("bulk Codex import skips existing sessions, continues after failure, and retries remaining sessions", async () => {
   const importer = new CodexSessionImport();
   const sessions = ["existing", "first", "broken", "last"].map((id) => ({
@@ -1132,16 +1163,20 @@ test("bulk Codex import skips existing sessions, continues after failure, and re
   const visited: string[] = [];
   const deps = {
     list: async () => [...sessions, sessions[1]!],
-    isImported: async (id: string) => imported.has(id),
+    sync: vi.fn(),
+    find: async (id: string) => {
+      return imported.has(id) ? { agentId: id, archived: true } : undefined;
+    },
     import: async (session: { providerHandleId: string }) => {
       visited.push(session.providerHandleId);
       if (session.providerHandleId === "broken" && fail) throw new Error("Missing directory");
       imported.add(session.providerHandleId);
+      return { agentId: session.providerHandleId, createdWorkspace: false };
     },
   };
   expect(importer.start(deps).status).toBe("running");
   await vi.waitFor(() => expect(importer.get()?.status).toBe("completed"));
-  expect(importer.get()).toEqual({
+  expect(importer.get()).toMatchObject({
     status: "completed",
     total: 4,
     imported: 2,
@@ -1150,14 +1185,19 @@ test("bulk Codex import skips existing sessions, continues after failure, and re
     failures: [{ sessionId: "broken", title: "broken", error: "Missing directory" }],
     error: null,
   });
+  expect(importer.get()?.results).toMatchObject([
+    { status: "archived" },
+    { agentId: "first" },
+    { agentId: "last" },
+  ]);
   fail = false;
-  importer.start(deps);
+  importer.start(deps, ["broken"]);
   await vi.waitFor(() => expect(importer.get()?.status).toBe("completed"));
-  expect(importer.get()).toEqual({
+  expect(importer.get()).toMatchObject({
     status: "completed",
     total: 4,
-    imported: 1,
-    skipped: 3,
+    imported: 3,
+    skipped: 1,
     currentTitle: null,
     failures: [],
     error: null,
@@ -1174,7 +1214,16 @@ test("repeated starts share one running host import and listing errors stay visi
         rejectListing = reject;
       }),
   );
-  const deps = { list, isImported: async () => false, import: async () => {} };
+  const deps = {
+    list,
+    sync: vi.fn(),
+    find: async () => {
+      return undefined;
+    },
+    import: async () => {
+      throw new Error("unexpected import");
+    },
+  };
   expect(importer.start(deps)).toEqual(importer.start(deps));
   expect(list).toHaveBeenCalledTimes(1);
   rejectListing(new Error("Codex unavailable"));
@@ -1247,6 +1296,30 @@ test("a delayed Codex handoff cannot restore an archived import", async () => {
   expect(harness.resumeAttempts).toBe(0);
 });
 
+test.skipIf(process.platform === "win32")("归档时释放空闲桌面端，不中断排队任务", async () => {
+  const home = mkdtempSync(path.join(tmpdir(), "ho-"));
+  const dir = path.join(home, ".paseo", "codex-handoff");
+  mkdirSync(dir, { recursive: true });
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.method + " " + req.url);
+    res.end(req.url === "/idle" ? "released" : "waiting");
+  });
+  server.listen(path.join(dir, "1.sock"));
+  await once(server, "listening");
+  vi.stubEnv("HOME", home);
+  try {
+    const owner = {};
+    await assertCodexArchiveAllowed(owner, "idle");
+    await expect(assertCodexArchiveAllowed(owner, "busy")).rejects.toThrow("稍后重试归档");
+    expect(requests).toEqual(["POST /idle", "POST /busy"]);
+  } finally {
+    vi.unstubAllEnvs();
+    server.close();
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test.skipIf(process.platform === "win32")(
   "Codex handoff rechecks ownership before release and shares requests across clients",
   async () => {
@@ -1276,7 +1349,7 @@ test.skipIf(process.platform === "win32")(
         return codexHandoff(owner, "thread", start, "agent", validate, acquire, createTestLogger());
       };
       expect(await call(false)).toEqual({ status: "owned" });
-      await expect(assertCodexArchiveAllowed(owner, "thread")).rejects.toThrow("解除占用");
+      await expect(assertCodexArchiveAllowed(owner, "thread")).rejects.toThrow("稍后重试归档");
       await assertCodexArchiveAllowed(owner, "new");
       expect(await call(true)).toEqual({ status: "waiting" });
       await expect(assertCodexArchiveAllowed(owner, "thread")).rejects.toThrow("正在接手");
@@ -1287,7 +1360,7 @@ test.skipIf(process.platform === "win32")(
         },
         { timeout: 3000 },
       );
-      expect(methods).toEqual(["GET", "GET", "GET", "POST"]);
+      expect(methods).toEqual(["GET", "POST", "POST", "POST"]);
       expect(acquire).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllEnvs();
@@ -1372,14 +1445,16 @@ test.skipIf(process.platform === "win32")(
             return { providerHandleId: id, cwd: home, title: id, firstPromptPreview: null };
           });
         },
-        isImported: async (id) => {
-          return imported.has(id);
+        sync: vi.fn(),
+        find: async (id) => {
+          return imported.has(id) ? { agentId: id, archived: false } : undefined;
         },
         import: async ({ providerHandleId: id }) => {
           if (id !== "free" && requests.length < 3) {
             throw new Error("thread already has an active writer");
           }
           imported.add(id);
+          return { agentId: id, createdWorkspace: false };
         },
       });
       await vi.waitFor(() => {
@@ -1487,4 +1562,25 @@ test("one Codex handoff protects only its thread through writer and history retr
     { timeout: 4500 },
   );
   expect(isCodexHandoffPending(owner, "test-thread")).toBe(false);
+  const syncOccupied = await call(true);
+  await vi.waitFor(
+    () => {
+      expect(syncOccupied).toEqual({ status: "owned" });
+    },
+    { timeout: 4500 },
+  );
+  expect(isCodexHandoffPending(owner, "test-thread")).toBe(false);
+  acquire.mockRejectedValue(new Error("thread already has an active writer"));
+  const unavailable = await call(true);
+  await vi.waitFor(
+    () => {
+      expect(unavailable).toEqual({
+        status: "failed",
+        error: "thread already has an active writer",
+      });
+    },
+    { timeout: 4500 },
+  );
+  expect(isCodexHandoffPending(owner, "test-thread")).toBe(false);
+  expect(await call(false)).toBe(unavailable);
 });

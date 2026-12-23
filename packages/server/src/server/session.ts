@@ -5653,7 +5653,7 @@ export class Session {
             if (!session) {
               throw new Error("Codex session is no longer available");
             }
-            const { createdWorkspace } = await importProviderSession({
+            const { snapshot, createdWorkspace } = await importProviderSession({
               request: {
                 provider: "codex",
                 providerHandleId: threadId,
@@ -5669,6 +5669,12 @@ export class Session {
             if (createdWorkspace) {
               await this.registerWorkspaceForImportedAgent(createdWorkspace);
             }
+            codexSessionImportForHost(this.agentManager).finishHandoff(
+              threadId,
+              snapshot.id,
+              session.cwd,
+              Boolean(createdWorkspace),
+            );
             return;
           }
           await ensureUnarchivedAgentLoaded(id, {
@@ -5676,6 +5682,8 @@ export class Session {
             agentStorage: this.agentStorage,
             logger: this.sessionLogger,
           });
+          // 已加载的对话可能只读，接手时须先取得写入权，再同步桌面端的最后几轮消息。
+          await this.agentManager.ensureInteractiveSession(id);
         },
         this.sessionLogger,
         target === "agent"
@@ -5731,58 +5739,83 @@ export class Session {
       });
       return;
     }
-    const job = importer.start({
-      list: async () => {
-        const result = await this.agentManager.listImportableSessions({
-          providerFilter: new Set(["codex"]),
-          all: true,
-          limit: Number.MAX_SAFE_INTEGER,
-        });
-        if (result.providerErrors.length)
-          throw new Error(result.providerErrors.map((entry) => entry.message).join("\n"));
-        return result.sessions.filter((session) => !isMetadataGenerationSession(session));
-      },
-      isImported: async (sessionId) => {
-        return (
-          (
-            await this.agentStorage.listByProviderSession("codex", sessionId, {
-              includePreviousSessions: true,
-            })
-          ).length > 0
-        );
-      },
-      import: async (session) => {
-        if (!(await stat(session.cwd)).isDirectory())
-          throw new Error(`Not a directory: ${session.cwd}`);
-        const { snapshot, createdWorkspace } = await importProviderSession({
-          onlyNew: true,
-          request: {
-            provider: "codex",
-            providerHandleId: session.providerHandleId,
-            cwd: session.cwd,
-            requestId: msg.requestId,
-          },
-          workspaceProvisioning: this.workspaceProvisioning,
-          agentManager: this.agentManager,
-          agentStorage: this.agentStorage,
-          logger: this.sessionLogger,
-        });
-        if (createdWorkspace) await this.registerWorkspaceForImportedAgent(createdWorkspace);
-        const runtime = this.agentManager
-          .getRuntimeCleanupCandidates()
-          .find((candidate) => candidate.agentId === snapshot.id);
-        if (runtime?.isEligible()) {
-          try {
-            if (await runtime.canStopRuntime?.()) await runtime.closeIfEligible(() => true);
-          } catch (error) {
-            this.sessionLogger.warn(
-              { err: error, agentId: snapshot.id },
-              "Failed to release imported Codex runtime",
-            );
+    const job = importer.start(
+      {
+        list: async (onArchived) => {
+          if (!msg.retryIds) {
+            await this.agentManager.refreshNativeArchives({
+              onCodexArchived: (record) => {
+                const sessionId = record.persistence!.sessionId;
+                onArchived({
+                  agentId: record.id,
+                  sessionId,
+                  cwd: record.cwd,
+                  title: record.title || sessionId,
+                });
+              },
+            });
           }
-        }
+          const result = await this.agentManager.listImportableSessions({
+            providerFilter: new Set(["codex"]),
+            all: true,
+            limit: Number.MAX_SAFE_INTEGER,
+          });
+          if (result.providerErrors.length)
+            throw new Error(result.providerErrors.map((entry) => entry.message).join("\n"));
+          return result.sessions.filter((session) => !isMetadataGenerationSession(session));
+        },
+        sync: async (agentId, session) => {
+          // Codex 未命名时会用首条消息作预览，不能用预览覆盖用户在 Paseo 设置的标题。
+          const title = session.title === session.firstPromptPreview ? null : session.title;
+          return this.agentManager.syncCodexConversation(agentId, session.providerHandleId, title);
+        },
+        find: async (sessionId) => {
+          const records = await this.agentStorage.listByProviderSession("codex", sessionId, {
+            includePreviousSessions: true,
+          });
+          const record =
+            records.find((entry) => {
+              return !entry.archivedAt;
+            }) ?? records[0];
+          if (record) {
+            return { agentId: record.id, archived: Boolean(record.archivedAt) };
+          }
+        },
+        import: async (session) => {
+          if (!(await stat(session.cwd)).isDirectory())
+            throw new Error(`Not a directory: ${session.cwd}`);
+          const { snapshot, createdWorkspace } = await importProviderSession({
+            onlyNew: true,
+            request: {
+              provider: "codex",
+              providerHandleId: session.providerHandleId,
+              cwd: session.cwd,
+              requestId: msg.requestId,
+            },
+            workspaceProvisioning: this.workspaceProvisioning,
+            agentManager: this.agentManager,
+            agentStorage: this.agentStorage,
+            logger: this.sessionLogger,
+          });
+          if (createdWorkspace) await this.registerWorkspaceForImportedAgent(createdWorkspace);
+          const runtime = this.agentManager
+            .getRuntimeCleanupCandidates()
+            .find((candidate) => candidate.agentId === snapshot.id);
+          if (runtime?.isEligible()) {
+            try {
+              if (await runtime.canStopRuntime?.()) await runtime.closeIfEligible(() => true);
+            } catch (error) {
+              this.sessionLogger.warn(
+                { err: error, agentId: snapshot.id },
+                "Failed to release imported Codex runtime",
+              );
+            }
+          }
+          return { agentId: snapshot.id, createdWorkspace: Boolean(createdWorkspace) };
+        },
       },
-    });
+      msg.retryIds,
+    );
     this.emit({
       type: "agent.codex.import_all.response",
       payload: { requestId: msg.requestId, job },
@@ -6274,8 +6307,9 @@ export class Session {
       // Check the record even when loaded: a timeline read loads an archived agent for history,
       // and listing its commands would start the provider process.
       const stored = await this.agentStorage.get(agentId);
+      const codex = stored?.provider === "codex" && !stored.archivedAt;
       const agent =
-        !stored?.archivedAt && (existing || stored)
+        !codex && !stored?.archivedAt && (existing || stored)
           ? await ensureAgentLoaded(agentId, {
               agentManager: this.agentManager,
               agentStorage: this.agentStorage,
@@ -6283,21 +6317,12 @@ export class Session {
             })
           : null;
 
-      if (agent?.session?.listCommands) {
-        const commands = dedupeSlashCommands(await agent.session.listCommands());
-        this.emit({
-          type: "list_commands_response",
-          payload: {
-            agentId,
-            commands,
-            error: null,
-            requestId,
-          },
-        });
-        return;
-      }
-
-      if (!agent && draftConfig) {
+      let commands;
+      if (codex) {
+        commands = await this.agentManager.listCodexCommands(stored);
+      } else if (agent?.session?.listCommands) {
+        commands = await agent.session.listCommands();
+      } else if (!agent && draftConfig) {
         const sessionConfig: AgentSessionConfig = {
           provider: draftConfig.provider,
           cwd: expandTilde(draftConfig.cwd),
@@ -6308,14 +6333,14 @@ export class Session {
             : {}),
         };
 
-        const commands = dedupeSlashCommands(
-          await this.agentManager.listDraftCommands(sessionConfig),
-        );
+        commands = await this.agentManager.listDraftCommands(sessionConfig);
+      }
+      if (commands) {
         this.emit({
           type: "list_commands_response",
           payload: {
             agentId,
-            commands,
+            commands: dedupeSlashCommands(commands),
             error: null,
             requestId,
           },

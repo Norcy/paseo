@@ -1,4 +1,5 @@
 import { describe, expect, test } from "vitest";
+import { readCodexThreadHistory } from "./thread-history.js";
 
 import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { AgentSession, AgentStreamEvent } from "../../agent-sdk-types.js";
@@ -232,4 +233,35 @@ describe("Codex thread history", () => {
     }
     appServer.assertNoErrors();
   });
+});
+
+test("manual sync rejects a partial turn and a new turn added during pagination", async () => {
+  let status = "interrupted";
+  let turnId = "new";
+  const client = {
+    request: async (method: string) => {
+      if (method === "thread/read") {
+        return { thread: { historyMode: "paginated", status: { type: "notLoaded" } } };
+      }
+      if (method === "thread/turns/list") {
+        return { data: [{ id: "old", status }] };
+      }
+      return { data: [{ turnId, item: userItem("1", "hello") }] };
+    },
+  };
+  const read = async () => {
+    const history = await readCodexThreadHistory(client, "thread", {
+      requireCompleteHistory: true,
+    });
+    const rows = [];
+    for await (const row of history.rows) {
+      rows.push(row);
+    }
+    return rows;
+  };
+  await expect(read()).rejects.toThrow("Codex turn is incomplete");
+  status = "completed";
+  await expect(read()).rejects.toThrow("Codex turn is incomplete");
+  turnId = "old";
+  expect(await read()).toHaveLength(1);
 });

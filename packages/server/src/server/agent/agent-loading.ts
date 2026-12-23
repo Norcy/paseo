@@ -61,7 +61,11 @@ export async function loadAgentHistory(
   if (await deps.agentManager.hasStoredHistory(agentId)) {
     return { kind: "stored", record };
   }
-  return { kind: "live", agent: await ensureAgentLoaded(agentId, deps) };
+  const agent = await ensureAgentLoaded(agentId, {
+    ...deps,
+    purpose: record.provider === "codex" ? "history" : deps.purpose,
+  });
+  return { kind: "live", agent };
 }
 
 async function requireLoadableRecord(

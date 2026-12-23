@@ -1,4 +1,5 @@
 import {
+  CodexArchiveError,
   clearCodexSyncFailure,
   assertCodexArchiveAllowed,
   isCodexHandoffPending,
@@ -174,7 +175,11 @@ import {
   type DaemonBackgroundWorkKey,
 } from "./background-work/index.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import {
+  buildConfigOverrides,
+  buildSessionConfig,
+  extractAttention,
+} from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
@@ -376,6 +381,10 @@ async function resolveResumePurpose(
   if (!record) return requested ?? "interactive";
   if (record.archivedAt) return "history";
   if (requested !== "history") return "interactive";
+  // Codex 桌面端空闲时也可能持有写入锁。首次补读历史时，即使工作目录存在也不能接手对话。
+  if (record.provider === "codex") {
+    return "history";
+  }
   try {
     await stat(cwd);
     return "interactive";
@@ -1808,9 +1817,12 @@ export class AgentManager {
   private nativeArchiveRefresh?: Promise<void>;
   private nativeArchiveRefreshedAt = 0;
 
-  async refreshNativeArchives(options?: { agentId: string }): Promise<void> {
+  async refreshNativeArchives(options?: {
+    agentId?: string;
+    onCodexArchived?: (record: StoredAgentRecord) => void;
+  }): Promise<void> {
     if (options) {
-      await this.refreshNativeArchivesNow(options.agentId);
+      await this.refreshNativeArchivesNow(options.agentId, options.onCodexArchived);
       return;
     }
     if (this.nativeArchiveRefresh) return this.nativeArchiveRefresh;
@@ -1825,7 +1837,10 @@ export class AgentManager {
     return this.nativeArchiveRefresh;
   }
 
-  private async refreshNativeArchivesNow(agentId?: string): Promise<void> {
+  private async refreshNativeArchivesNow(
+    agentId?: string,
+    onCodexArchived?: (record: StoredAgentRecord) => void,
+  ): Promise<void> {
     const registry = this.requireRegistry();
     let records: StoredAgentRecord[];
     if (agentId) {
@@ -1836,6 +1851,9 @@ export class AgentManager {
     }
     await Promise.all(
       Array.from(this.clients, async ([provider, client]) => {
+        if (onCodexArchived && provider !== "codex") {
+          return;
+        }
         const candidates = records.filter(
           (record) => record.provider === provider && record.persistence && !record.internal,
         );
@@ -1854,16 +1872,25 @@ export class AgentManager {
                 current.persistence?.sessionId !== record.persistence!.sessionId
               )
                 return;
-              await this.archiveSnapshotUnlocked(record.id, new Date().toISOString(), true);
+              const archivedRecord = await this.archiveSnapshotUnlocked(
+                record.id,
+                new Date().toISOString(),
+                true,
+              );
+              onCodexArchived?.(archivedRecord);
             });
           }
         } catch (err) {
-          if (agentId) throw err;
+          if (agentId || onCodexArchived) {
+            throw err;
+          }
           this.logger.warn({ err, provider }, "Failed to synchronize native archives");
         }
       }),
     );
-    if (!agentId) this.nativeArchiveRefreshedAt = Date.now();
+    if (!agentId && !onCodexArchived) {
+      this.nativeArchiveRefreshedAt = Date.now();
+    }
   }
 
   async listImportableSessions(
@@ -1975,12 +2002,36 @@ export class AgentManager {
     }
   }
 
+  async listCodexCommands(record: StoredAgentRecord): Promise<AgentSlashCommand[]> {
+    const session = this.getAgent(record.id)?.session;
+    if (session?.listCommands && !this.historySessions.has(session)) {
+      return await session.listCommands();
+    }
+    // 只读会话没有常驻连接。用独立连接查询启用的技能，避免恢复对话或从磁盘误列已禁用的技能。
+    const config = await this.normalizeConfig({
+      ...buildConfigOverrides(record),
+      provider: "codex",
+      cwd: record.cwd,
+    });
+    return await this.listCommandsForConfig(this.requireClient("codex"), config, {
+      env: record.launchEnv,
+    });
+  }
+
   async listDraftCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     const client = this.requireClient(normalizedConfig.provider);
     if (!normalizedConfig.model) {
       return [];
     }
+    return await this.listCommandsForConfig(client, normalizedConfig);
+  }
+
+  private async listCommandsForConfig(
+    client: AgentClient,
+    normalizedConfig: AgentSessionConfig,
+    context?: AgentLaunchContext,
+  ): Promise<AgentSlashCommand[]> {
     const available = await client.isAvailable();
     if (!available) {
       throw new Error(
@@ -1992,7 +2043,7 @@ export class AgentManager {
       return await client.listCommands(normalizedConfig);
     }
 
-    const session = await client.createSession(normalizedConfig);
+    const session = await client.createSession(normalizedConfig, context);
     try {
       if (!session.listCommands) {
         throw new Error(
@@ -3348,6 +3399,70 @@ export class AgentManager {
     return { history, result };
   }
 
+  async syncCodexConversation(
+    agentId: string,
+    sessionId: string,
+    title: string | null,
+  ): Promise<boolean> {
+    return this.runLifecycleMutation(agentId, async () => {
+      const registry = this.requireRegistry();
+      const record = await registry.get(agentId);
+      // 回退前的线程也能查到同一条对话，只能用当前线程补齐历史，否则会把撤回的消息重新写入。
+      if (
+        !record ||
+        record.archivedAt ||
+        record.provider !== "codex" ||
+        record.persistence?.sessionId !== sessionId ||
+        this.hasInFlightRun(agentId) ||
+        isCodexHandoffPending(this, sessionId)
+      ) {
+        return false;
+      }
+      // 只读会话不会接手桌面端的写入权，也不需要常驻运行进程。
+      const session = await this.requireClient("codex").resumeSession(
+        record.persistence,
+        { cwd: record.cwd },
+        undefined,
+        { purpose: "history", requireCompleteHistory: true },
+      );
+      try {
+        const { result, history } = await this.reconcileSessionHistory(agentId, "codex", session);
+        if (result.kind === "unpublished") {
+          throw result.error;
+        }
+        const live = this.agents.get(agentId);
+        if (live) {
+          live.codexHistory = result.kind === "diverged" ? result : undefined;
+        }
+        if (result.kind === "diverged") {
+          throw new Error(result.reason);
+        }
+        if (result.kind !== "appended" && result.kind !== "unchanged") {
+          throw new Error("Codex history is busy: " + result.kind);
+        }
+        const nextTitle = title?.trim() || record.title;
+        if (result.kind === "unchanged" && nextTitle === record.title) {
+          return false;
+        }
+        if (result.kind === "appended") {
+          await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
+        }
+        if (live) {
+          this.touchUpdatedAt(live);
+          await this.persistSnapshot(live, { title: nextTitle });
+          this.emitState(live, { persist: false });
+        } else {
+          const next = { ...record, title: nextTitle, updatedAt: this.nextStoredUpdatedAt(record) };
+          await registry.upsert(next);
+          this.dispatchStoredAgentState(next);
+        }
+        return true;
+      } finally {
+        await session.close();
+      }
+    });
+  }
+
   reconcileProviderHistory(agentId: string): Promise<ProviderHistoryReconcile> {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = this.requireSessionAgent(agentId);
@@ -3668,11 +3783,30 @@ export class AgentManager {
 
   async archiveAgentForClient(agentId: string): Promise<{ archivedAt: string }> {
     return this.runAgentArchive(agentId, undefined, async () => {
-      // 归档会先写入本地，之后才通知 Codex。必须在取消任务和写入前检查，包括已经释放运行进程的对话。
+      // 先检查桌面端占用，避免归档被拒绝时已经取消了当前任务。
       const agent = this.getAgent(agentId);
       const record = agent ?? (await this.registry?.get(agentId));
-      if (record?.provider === "codex" && record.persistence?.provider === "codex") {
-        await assertCodexArchiveAllowed(this, record.persistence.sessionId);
+      if (record && this.registry) {
+        // 父对话落盘后才会逐层归档子对话，提前检查整条链，避免子对话忙时只归档了父对话。
+        // 跨工作区和独立打开的子对话只解除关联，不应释放它们的写入权。
+        const active = await this.registry.listActive();
+        const targets = new Map<
+          string,
+          Pick<StoredAgentRecord, "id" | "workspaceId" | "persistence">
+        >([[agentId, record]]);
+        for (const target of targets.values()) {
+          if (target.persistence?.provider === "codex") {
+            await assertCodexArchiveAllowed(this, target.persistence.sessionId);
+          }
+          for (const child of active) {
+            if (
+              child.labels[PARENT_AGENT_ID_LABEL] === target.id &&
+              !shouldDetachFromArchivedParent(target, child)
+            ) {
+              targets.set(child.id, child);
+            }
+          }
+        }
       }
       if (agent) {
         if (this.hasInFlightRun(agentId)) await this.cancelAgentRun(agentId);
@@ -3758,11 +3892,20 @@ export class AgentManager {
       throw new Error(`Agent ${agentId} not found in storage after snapshot`);
     }
 
+    // Codex 只允许持有写入权的连接归档。在关闭连接和发布本地归档状态前，先等它确认成功。
+    if (!nativeAlreadyArchived && !stored.archivedAt && stored.provider === "codex") {
+      await this.syncNativeArchiveState(
+        stored.provider,
+        stored.persistence,
+        "archive",
+        agent.session,
+      );
+    }
     const archivedRecord = await this.markRecordArchived(stored, requestedArchivedAt);
     const { archivedAt } = archivedRecord;
     agent.updatedAt = new Date(archivedRecord.updatedAt);
     await this.closeAgentRuntime(agentId);
-    if (!nativeAlreadyArchived) {
+    if (!nativeAlreadyArchived && stored.provider !== "codex") {
       await this.syncNativeArchiveState(stored.provider, stored.persistence, "archive");
     }
     // The history and provider children stay: an archived chat reads them without its provider.
@@ -4439,14 +4582,17 @@ export class AgentManager {
       throw new Error(`Agent not found: ${agentId}`);
     }
 
-    // Archiving is the agent's latest change, as markRecordArchived records it for a loaded agent.
+    if (!nativeAlreadyArchived && !record.archivedAt && record.provider === "codex") {
+      await this.syncNativeArchiveState(record.provider, record.persistence, "archive");
+    }
     const nextRecord = await this.persistArchivedRecord(record, {
       archivedAt,
       updatedAt: archivedAt,
     });
 
-    if (!nativeAlreadyArchived)
+    if (!nativeAlreadyArchived && record.provider !== "codex") {
       await this.syncNativeArchiveState(record.provider, record.persistence, "archive");
+    }
 
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
@@ -4931,7 +5077,7 @@ export class AgentManager {
     }
   }
 
-  private async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
+  async ensureInteractiveSession(agentId: string): Promise<ActiveManagedAgent> {
     const agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       await this.runLifecycleMutation(agentId, () =>
@@ -8785,19 +8931,32 @@ export class AgentManager {
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
     state: "archive" | "restore",
+    session?: AgentSession | null,
   ): Promise<void> {
     if (!persistence) return;
     const client = this.clients.get(provider);
     const sync =
       state === "archive" ? client?.archiveNativeSession : client?.unarchiveNativeSession;
+    if (!client && provider === "codex" && state === "archive") {
+      throw new CodexArchiveError("Codex 不可用，无法确认归档");
+    }
     if (!sync) return;
     if (state === "restore") {
       await sync.call(client, persistence);
       return;
     }
+    const threadId = persistence.nativeHandle ?? persistence.sessionId;
     try {
+      if (provider === "codex" && (await session?.archiveCurrentThread?.(threadId))) {
+        return;
+      }
       await sync.call(client, persistence);
     } catch (error) {
+      if (provider === "codex") {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.error({ err: error, threadId }, "Codex 归档失败");
+        throw new CodexArchiveError(message, { cause: error });
+      }
       this.logger.warn(
         { error, provider, sessionId: persistence.sessionId },
         "Failed to archive native session (best-effort)",

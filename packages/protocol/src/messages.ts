@@ -1661,13 +1661,35 @@ export const FetchRecentProviderSessionsRequestMessageSchema = z.object({
 });
 
 export const CodexImportJobSchema = z.object({
-  waiting: z.array(z.object({ sessionId: z.string(), title: z.string() })).optional(),
+  results: z
+    .array(
+      z.object({
+        sessionId: z.string(),
+        title: z.string(),
+        cwd: z.string(),
+        agentId: z.string(),
+        status: z.enum(["imported", "existing", "archived"]),
+        change: z.enum(["updated", "archived"]).optional(),
+        createdWorkspace: z.boolean().optional(),
+      }),
+    )
+    .optional(),
+  waiting: z
+    .array(z.object({ sessionId: z.string(), title: z.string(), cwd: z.string().optional() }))
+    .optional(),
   status: z.enum(["running", "completed"]),
   total: z.number().int().nonnegative(),
   imported: z.number().int().nonnegative(),
   skipped: z.number().int().nonnegative(),
   currentTitle: z.string().nullable(),
-  failures: z.array(z.object({ sessionId: z.string(), title: z.string(), error: z.string() })),
+  failures: z.array(
+    z.object({
+      sessionId: z.string(),
+      title: z.string(),
+      cwd: z.string().optional(),
+      error: z.string(),
+    }),
+  ),
   error: z.string().nullable(),
 });
 export type CodexImportJob = z.infer<typeof CodexImportJobSchema>;
@@ -1692,6 +1714,7 @@ export const CodexHandoffResponseSchema = z.object({
 
 export const CodexImportStartRequestSchema = z.object({
   type: z.literal("agent.codex.import_all.request"),
+  retryIds: z.array(z.string()).optional(),
   requestId: z.string(),
 });
 export const CodexImportStatusRequestSchema = z.object({
@@ -4558,6 +4581,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(importSessionSearch): added in v0.8.0, remove gate after 2027-03-02.
         importSessionSearch: z.boolean().optional(),
         codexBulkImport: z.boolean().optional(),
+        codexImportResults: z.boolean().optional(),
+        codexSync: z.boolean().optional(),
         codexHandoff: z.boolean().optional(),
         // COMPAT(forgeProviders): added in v0.2.0-beta.1. Drop the gate after
         // 2027-01-17 once the supported daemon floor is >= v0.2.0.

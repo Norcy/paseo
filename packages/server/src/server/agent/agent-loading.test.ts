@@ -245,7 +245,7 @@ test("reads stored history without starting or requiring the provider, and impor
   if (!baseClient) {
     throw new Error("expected Codex test client");
   }
-  let resumes = 0;
+  const purposes: Array<AgentResumeSessionOptions | undefined> = [];
   const client: AgentClient = {
     provider: baseClient.provider,
     capabilities: baseClient.capabilities,
@@ -255,9 +255,10 @@ test("reads stored history without starting or requiring the provider, and impor
       handle: AgentPersistenceHandle,
       overrides?: Partial<AgentSessionConfig>,
       launchContext?: AgentLaunchContext,
+      options?: AgentResumeSessionOptions,
     ) => {
-      resumes += 1;
-      return await baseClient.resumeSession(handle, overrides, launchContext);
+      purposes.push(options);
+      return await baseClient.resumeSession(handle, overrides, launchContext, options);
     },
     fetchCatalog: async (options) => await baseClient.fetchCatalog(options),
     isAvailable: async () => await baseClient.isAvailable(),
@@ -299,7 +300,7 @@ test("reads stored history without starting or requiring the provider, and impor
         validProviders: [],
       }),
     ).resolves.toMatchObject({ kind: "stored", record: { id: agentId } });
-    expect(resumes).toBe(0);
+    expect(purposes).toEqual([]);
 
     // A restarted daemon has no history in memory; the provider's own history is imported,
     // which needs the provider.
@@ -318,10 +319,15 @@ test("reads stored history without starting or requiring the provider, and impor
       logger,
     });
     expect(loaded).toMatchObject({ kind: "live", agent: { id: agentId } });
-    expect(resumes).toBe(1);
+    expect(purposes).toEqual([{ purpose: "history" }]);
     expect((await restarted.getTimeline(agentId)).map((item) => item.type)).toEqual(
       transcript.map((item) => item.type),
     );
+
+    await restarted.listCodexCommands((await storage.get(agentId))!);
+    expect(purposes).toEqual([{ purpose: "history" }]);
+    await restarted.ensureInteractiveSession(agentId);
+    expect(purposes).toEqual([{ purpose: "history" }, undefined]);
 
     await expect(
       loadAgentHistory("00000000-0000-4000-8000-000000000602", {
@@ -451,6 +457,8 @@ test("timeline reads of stored history leave the provider closed until a prompt 
   try {
     const agent = await ctx.client.createAgent({ provider: "codex", cwd });
     await ctx.daemon.daemon.agentManager.closeAgent(agent.id);
+    await ctx.client.listCommands(agent.id);
+    expect(ctx.daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
     await ctx.client.fetchAgentTimeline(agent.id);
     // The manager serves the stored timeline itself, so the read resumes no provider session.
     expect(purposes).toEqual([]);
@@ -589,6 +597,45 @@ test.each(["mode", "thinking", "rewind"])(
 );
 
 test.each(["live", "closed"])(
+  "syncs a %s Codex title with a temporary read-only session",
+  async (residency) => {
+    const root = await mkdtemp(path.join(tmpdir(), "codex-sync-"));
+    const logger = createTestLogger();
+    const storage = new AgentStorage(path.join(root, "agents"), logger);
+    const clients = createTestAgentClients();
+    const client = clients.codex!;
+    const manager = new AgentManager({ clients, registry: storage, logger });
+    try {
+      const agent = await manager.createAgent({ provider: "codex", cwd: root }, undefined, {
+        workspaceId: "workspace-native",
+      });
+      const id = agent.persistence!.sessionId;
+      if (residency === "closed") {
+        await manager.closeAgent(agent.id);
+      }
+      const resume = vi.spyOn(client, "resumeSession");
+      expect(await manager.syncCodexConversation(agent.id, "previous", "Wrong")).toBe(false);
+      expect(resume).not.toHaveBeenCalled();
+      expect(await manager.syncCodexConversation(agent.id, id, "Renamed")).toBe(true);
+      expect(resume.mock.calls[0]?.[3]).toEqual({
+        purpose: "history",
+        requireCompleteHistory: true,
+      });
+      expect((await storage.get(agent.id))?.title).toBe("Renamed");
+      expect(await manager.syncCodexConversation(agent.id, id, null)).toBe(false);
+      expect(Boolean(manager.getAgent(agent.id))).toBe(residency === "live");
+    } finally {
+      for (const agent of manager.listAgents()) {
+        await manager.closeAgent(agent.id);
+      }
+      await manager.flush();
+      await storage.flush();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["live", "closed"])(
   "synchronizes confirmed native archives for %s agents without archiving Codex again",
   async (residency) => {
     const root = await mkdtemp(path.join(tmpdir(), "native-archive-sync-"));
@@ -608,9 +655,12 @@ test.each(["live", "closed"])(
         workspaceId: "workspace-native",
       });
       expect(archived.persistence?.sessionId).toBeTruthy();
+      await manager.refreshNativeArchives();
       archivedIds.push(archived.persistence!.sessionId);
       if (residency === "closed") await manager.closeAgent(archived.id);
-      await manager.refreshNativeArchives();
+      const onCodexArchived = vi.fn();
+      await manager.refreshNativeArchives({ onCodexArchived });
+      expect(onCodexArchived).toHaveBeenCalledWith(expect.objectContaining({ id: archived.id }));
       expect(nativeArchive).not.toHaveBeenCalled();
       expect((await storage.get(archived.id))?.archivedAt).toEqual(expect.any(String));
       expect((await storage.get(active.id))?.archivedAt).toBeFalsy();
