@@ -451,6 +451,8 @@ test("timeline reads of stored history leave the provider closed until a prompt 
   try {
     const agent = await ctx.client.createAgent({ provider: "codex", cwd });
     await ctx.daemon.daemon.agentManager.closeAgent(agent.id);
+    await ctx.client.listCommands(agent.id);
+    expect(ctx.daemon.daemon.agentManager.getAgent(agent.id)).toBeNull();
     await ctx.client.fetchAgentTimeline(agent.id);
     // The manager serves the stored timeline itself, so the read resumes no provider session.
     expect(purposes).toEqual([]);

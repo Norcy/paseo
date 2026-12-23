@@ -6305,8 +6305,9 @@ export class Session {
       // Check the record even when loaded: a timeline read loads an archived agent for history,
       // and listing its commands would start the provider process.
       const stored = await this.agentStorage.get(agentId);
+      const codex = stored?.provider === "codex" && !stored.archivedAt;
       const agent =
-        !stored?.archivedAt && (existing || stored)
+        !codex && !stored?.archivedAt && (existing || stored)
           ? await ensureAgentLoaded(agentId, {
               agentManager: this.agentManager,
               agentStorage: this.agentStorage,
@@ -6315,7 +6316,9 @@ export class Session {
           : null;
 
       let commands;
-      if (agent?.session?.listCommands) {
+      if (codex) {
+        commands = await this.agentManager.listCodexCommands(stored);
+      } else if (agent?.session?.listCommands) {
         commands = await agent.session.listCommands();
       } else if (!agent && draftConfig) {
         const sessionConfig: AgentSessionConfig = {

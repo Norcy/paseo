@@ -174,7 +174,11 @@ import {
   type DaemonBackgroundWorkKey,
 } from "./background-work/index.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { buildSessionConfig, extractAttention } from "../persistence-hooks.js";
+import {
+  buildConfigOverrides,
+  buildSessionConfig,
+  extractAttention,
+} from "../persistence-hooks.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 30_000;
@@ -1993,6 +1997,22 @@ export class AgentManager {
     }
   }
 
+  async listCodexCommands(record: StoredAgentRecord): Promise<AgentSlashCommand[]> {
+    const session = this.getAgent(record.id)?.session;
+    if (session?.listCommands && !this.historySessions.has(session)) {
+      return await session.listCommands();
+    }
+    // 只读会话没有常驻连接。用独立连接查询启用的技能，避免恢复对话或从磁盘误列已禁用的技能。
+    const config = await this.normalizeConfig({
+      ...buildConfigOverrides(record),
+      provider: "codex",
+      cwd: record.cwd,
+    });
+    return await this.listCommandsForConfig(this.requireClient("codex"), config, {
+      env: record.launchEnv,
+    });
+  }
+
   async listDraftCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     const client = this.requireClient(normalizedConfig.provider);
@@ -2005,6 +2025,7 @@ export class AgentManager {
   private async listCommandsForConfig(
     client: AgentClient,
     normalizedConfig: AgentSessionConfig,
+    context?: AgentLaunchContext,
   ): Promise<AgentSlashCommand[]> {
     const available = await client.isAvailable();
     if (!available) {
@@ -2017,7 +2038,7 @@ export class AgentManager {
       return await client.listCommands(normalizedConfig);
     }
 
-    const session = await client.createSession(normalizedConfig);
+    const session = await client.createSession(normalizedConfig, context);
     try {
       if (!session.listCommands) {
         throw new Error(
