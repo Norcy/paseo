@@ -11983,7 +11983,33 @@ test("归档时释放前先检查级联子对话是否正在接手", async () =>
   }
 });
 
-test("native archive and restore release the loaded session writer", async () => {
+test("Codex 归档失败保留对话，重试成功后才归档", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "codex-archive-"));
+  const client = new NativeArchiveRecordingClient();
+  const storage = new AgentStorage(join(cwd, "agents"), logger);
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd }, undefined, {
+    workspaceId: undefined,
+  });
+  try {
+    const archive = vi
+      .spyOn(client, "archiveNativeSession")
+      .mockRejectedValueOnce(new Error("already has an active writer"));
+    await manager.closeAgent(agent.id);
+    await expect(manager.archiveSnapshot(agent.id, new Date().toISOString())).rejects.toThrow(
+      "already has an active writer",
+    );
+    expect((await storage.get(agent.id))?.archivedAt).toBeFalsy();
+    await manager.archiveAgentForClient(agent.id);
+    expect(archive).toHaveBeenCalledTimes(2);
+    expect((await storage.get(agent.id))?.archivedAt).toBeTruthy();
+  } finally {
+    await manager.flush();
+    rmSync(cwd, { recursive: true, force: true });
+  }
+});
+
+test("Codex 通过当前写入连接归档，恢复前释放连接", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-native-archive-writer-"));
   class WriterClient extends NativeArchiveRecordingClient {
     session: CloseRecordingTestAgentSession | undefined;
@@ -11997,10 +12023,6 @@ test("native archive and restore release the loaded session writer", async () =>
     ): Promise<AgentSession> {
       return this.createSession({ provider: "codex", cwd: workdir, ...config });
     }
-    override async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
-      if (!this.session?.closed) throw new Error("native thread has an active writer");
-      await super.archiveNativeSession(handle);
-    }
     override async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
       if (!this.session?.closed) throw new Error("native thread has an active writer");
       await super.unarchiveNativeSession(handle);
@@ -12013,8 +12035,18 @@ test("native archive and restore release the loaded session writer", async () =>
     const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
       workspaceId: undefined,
     });
+    const archive = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("archive denied"))
+      .mockResolvedValue(true);
+    Object.assign(client.session!, { archiveCurrentThread: archive });
+    await expect(manager.archiveAgent(agent.id)).rejects.toThrow("archive denied");
+    expect(client.session?.closed).toBe(false);
+    expect((await storage.get(agent.id))?.archivedAt).toBeFalsy();
     await manager.archiveAgent(agent.id);
-    expect(client.archivedHandles).toHaveLength(1);
+    expect(archive).toHaveBeenCalledWith(agent.persistence?.sessionId);
+    expect(client.archivedHandles).toHaveLength(0);
+    expect(client.session?.closed).toBe(true);
     // Opening archived history can retain a writer, including records archived by older daemons.
     await ensureAgentLoaded(agent.id, { agentManager: manager, agentStorage: storage, logger });
     expect(client.session?.closed).toBe(false);

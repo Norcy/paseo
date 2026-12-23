@@ -1,4 +1,5 @@
 import {
+  CodexArchiveError,
   clearCodexSyncFailure,
   assertCodexArchiveAllowed,
   isCodexHandoffPending,
@@ -3891,11 +3892,20 @@ export class AgentManager {
       throw new Error(`Agent ${agentId} not found in storage after snapshot`);
     }
 
+    // Codex 只允许持有写入权的连接归档。在关闭连接和发布本地归档状态前，先等它确认成功。
+    if (!nativeAlreadyArchived && !stored.archivedAt && stored.provider === "codex") {
+      await this.syncNativeArchiveState(
+        stored.provider,
+        stored.persistence,
+        "archive",
+        agent.session,
+      );
+    }
     const archivedRecord = await this.markRecordArchived(stored, requestedArchivedAt);
     const { archivedAt } = archivedRecord;
     agent.updatedAt = new Date(archivedRecord.updatedAt);
     await this.closeAgentRuntime(agentId);
-    if (!nativeAlreadyArchived) {
+    if (!nativeAlreadyArchived && stored.provider !== "codex") {
       await this.syncNativeArchiveState(stored.provider, stored.persistence, "archive");
     }
     // The history and provider children stay: an archived chat reads them without its provider.
@@ -4572,14 +4582,17 @@ export class AgentManager {
       throw new Error(`Agent not found: ${agentId}`);
     }
 
-    // Archiving is the agent's latest change, as markRecordArchived records it for a loaded agent.
+    if (!nativeAlreadyArchived && !record.archivedAt && record.provider === "codex") {
+      await this.syncNativeArchiveState(record.provider, record.persistence, "archive");
+    }
     const nextRecord = await this.persistArchivedRecord(record, {
       archivedAt,
       updatedAt: archivedAt,
     });
 
-    if (!nativeAlreadyArchived)
+    if (!nativeAlreadyArchived && record.provider !== "codex") {
       await this.syncNativeArchiveState(record.provider, record.persistence, "archive");
+    }
 
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
@@ -8918,19 +8931,32 @@ export class AgentManager {
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,
     state: "archive" | "restore",
+    session?: AgentSession | null,
   ): Promise<void> {
     if (!persistence) return;
     const client = this.clients.get(provider);
     const sync =
       state === "archive" ? client?.archiveNativeSession : client?.unarchiveNativeSession;
+    if (!client && provider === "codex" && state === "archive") {
+      throw new CodexArchiveError("Codex 不可用，无法确认归档");
+    }
     if (!sync) return;
     if (state === "restore") {
       await sync.call(client, persistence);
       return;
     }
+    const threadId = persistence.nativeHandle ?? persistence.sessionId;
     try {
+      if (provider === "codex" && (await session?.archiveCurrentThread?.(threadId))) {
+        return;
+      }
       await sync.call(client, persistence);
     } catch (error) {
+      if (provider === "codex") {
+        const message = error instanceof Error ? error.message : String(error);
+        this.logger.error({ err: error, threadId }, "Codex 归档失败");
+        throw new CodexArchiveError(message, { cause: error });
+      }
       this.logger.warn(
         { error, provider, sessionId: persistence.sessionId },
         "Failed to archive native session (best-effort)",

@@ -6265,6 +6265,14 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
   }
 
+  async archiveCurrentThread(threadId: string): Promise<boolean> {
+    if (this.connectionState !== "connected" || !this.client || this.currentThreadId !== threadId) {
+      return false;
+    }
+    await this.client.request("thread/archive", { threadId });
+    return true;
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     this.startupAbort.abort(this.createClosedError());
@@ -9291,7 +9299,22 @@ export class CodexAppServerAgentClient implements AgentClient {
   }
 
   async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
-    await this.updateNativeThreadArchiveState(handle, "archive");
+    try {
+      await this.updateNativeThreadArchiveState(handle, "archive");
+    } catch (error) {
+      // 桌面端刚完成归档时，重复归档与文件丢失都报找不到记录。只有归档列表命中才能继续。
+      const threadId = handle.nativeHandle ?? handle.sessionId;
+      if (
+        !(error instanceof Error) ||
+        error.message !== "no rollout found for thread id " + threadId
+      ) {
+        throw error;
+      }
+      const archived = await this.listArchivedSessionIds(AbortSignal.timeout(15_000));
+      if (!archived.includes(threadId)) {
+        throw error;
+      }
+    }
   }
 
   async unarchiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {

@@ -1,4 +1,4 @@
-import { assertCodexArchiveAllowed } from "./agent/codex-handoff.js";
+import { CodexArchiveError, assertCodexArchiveAllowed } from "./agent/codex-handoff.js";
 import { commandRunHook } from "./command-run-hook.js";
 import type { PluginLifecycle } from "./plugins/lifecycle/index.js";
 import { resolve } from "node:path";
@@ -534,7 +534,10 @@ async function archiveTargetRecords(
       for (const agentId of result.value.agents) {
         archivedAgents.add(agentId);
       }
-    } else if (result.reason instanceof WorkspaceArchiveCanceledError) {
+    } else if (
+      result.reason instanceof WorkspaceArchiveCanceledError ||
+      result.reason instanceof CodexArchiveError
+    ) {
       throw result.reason;
     } else {
       dependencies.sessionLogger?.warn(
@@ -793,27 +796,32 @@ export async function archiveWorkspaceContents(
   archivedAt: string,
 ): Promise<Set<string>> {
   const { workspaceId, archivedAgents, agentIdsToArchive } = plan;
-  const [agentResults, [terminalResult]] = await Promise.all([
-    Promise.allSettled(
-      agentIdsToArchive.map((agentId) =>
-        dependencies.agentManager.getAgent(agentId)
-          ? dependencies.agentManager.archiveAgent(agentId, archivedAt)
-          : dependencies.agentManager.archiveSnapshot(agentId, archivedAt),
-      ),
-    ),
-    Promise.allSettled([dependencies.killTerminalsForWorkspace(workspaceId)]),
-  ]);
+  const agentResults = await Promise.allSettled(
+    agentIdsToArchive.map((agentId) => {
+      if (dependencies.agentManager.getAgent(agentId)) {
+        return dependencies.agentManager.archiveAgent(agentId, archivedAt);
+      }
+      return dependencies.agentManager.archiveSnapshot(agentId, archivedAt);
+    }),
+  );
 
   for (const [index, result] of agentResults.entries()) {
     const agentId = agentIdsToArchive[index]!;
     if (result.status === "rejected") {
+      if (result.reason instanceof CodexArchiveError) {
+        throw result.reason;
+      }
       dependencies.sessionLogger?.warn(
         { err: result.reason, workspaceId, agentId },
         "Workspace archive teardown step failed; continuing",
       );
     }
   }
-  if (terminalResult?.status === "rejected") {
+  // Codex 拒绝归档时工作区仍可继续使用，不能提前关闭它的终端。
+  const [terminalResult] = await Promise.allSettled([
+    dependencies.killTerminalsForWorkspace(workspaceId),
+  ]);
+  if (terminalResult.status === "rejected") {
     dependencies.sessionLogger?.warn(
       { err: terminalResult.reason, workspaceId },
       "Workspace archive teardown step failed; continuing",

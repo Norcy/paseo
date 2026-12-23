@@ -1,4 +1,4 @@
-import { codexHandoff } from "./agent/codex-handoff.js";
+import { CodexArchiveError, codexHandoff } from "./agent/codex-handoff.js";
 import { execFileSync } from "node:child_process";
 import {
   cpSync,
@@ -234,6 +234,26 @@ function assertArchiveResult(
 }
 
 describe("archiveByScope", () => {
+  test("Codex 归档失败时保留工作区并返回原始原因", async () => {
+    const workspaceId = "archive-denied";
+    const deps = createArchiveDeps({
+      paseoHome: tmpdir(),
+      activeWorkspaces: [{ workspaceId, cwd: process.cwd(), kind: "local_checkout" }],
+    });
+    deps.agentStorage.listByWorkspace = async () => {
+      return [{ id: "a", workspaceId }] as StoredAgentRecord[];
+    };
+    vi.mocked(deps.agentManager.archiveSnapshot).mockRejectedValue(
+      new CodexArchiveError("archive denied"),
+    );
+    const archive = vi.spyOn(deps, "archiveWorkspaceRecord");
+    await expect(
+      archiveByScope(deps, { scope: { kind: "workspace", workspaceId }, requestId: "failed" }),
+    ).rejects.toThrow("archive denied");
+    expect(archive).not.toHaveBeenCalled();
+    expect(deps.killTerminalsForWorkspace).not.toHaveBeenCalled();
+  });
+
   test("Codex 接手期间整组归档在关闭终端前被拦截", async () => {
     const workspaceId = "handoff";
     const deps = createArchiveDeps({

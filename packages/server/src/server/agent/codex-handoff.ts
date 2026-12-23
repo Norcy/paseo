@@ -10,6 +10,9 @@ type Result = Omit<
   Extract<SessionOutboundMessage, { type: "agent.codex.handoff.response" }>["payload"],
   "requestId"
 >;
+// 工作区可以忽略终端清理失败，但不能在 Codex 归档失败后继续移除项目目录。
+export class CodexArchiveError extends Error {}
+
 const jobs = new WeakMap<object, Map<string, Result>>();
 
 export function clearCodexSyncFailure(owner: object, threadId: string): void {

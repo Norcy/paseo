@@ -848,6 +848,8 @@ export interface ProviderUsageEnvironment {
 }
 
 export interface AgentSession {
+  // 只有当前连接持有目标线程时才直接归档。只读会话没有写入权，交给提供商另开连接。
+  archiveCurrentThread?(threadId: string): Promise<boolean>;
   /** Persist the session's current handle immediately after an interactive resume. */
   readonly persistenceUpdatedOnResume?: boolean;
   usageSession?(): AgentUsageSession | null;
@@ -1112,10 +1114,6 @@ export interface AgentClient {
    * Never consulted by availability, discovery, or session creation.
    */
   readonly installation?: AgentClientInstallation;
-  /**
-   * Archive a durable native session (best-effort). Runtime release belongs to AgentSession.close().
-   * Called when Paseo archives an agent so the provider's own UI reflects the same state.
-   */
   /** Return positively confirmed native archives; absence never implies restoration. */
   listArchivedSessionIds?(signal: AbortSignal): Promise<string[]>;
   archiveNativeSession?(handle: AgentPersistenceHandle): Promise<void>;
