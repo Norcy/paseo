@@ -1562,4 +1562,25 @@ test("one Codex handoff protects only its thread through writer and history retr
     { timeout: 4500 },
   );
   expect(isCodexHandoffPending(owner, "test-thread")).toBe(false);
+  const syncOccupied = await call(true);
+  await vi.waitFor(
+    () => {
+      expect(syncOccupied).toEqual({ status: "owned" });
+    },
+    { timeout: 4500 },
+  );
+  expect(isCodexHandoffPending(owner, "test-thread")).toBe(false);
+  acquire.mockRejectedValue(new Error("thread already has an active writer"));
+  const unavailable = await call(true);
+  await vi.waitFor(
+    () => {
+      expect(unavailable).toEqual({
+        status: "failed",
+        error: "thread already has an active writer",
+      });
+    },
+    { timeout: 4500 },
+  );
+  expect(isCodexHandoffPending(owner, "test-thread")).toBe(false);
+  expect(await call(false)).toBe(unavailable);
 });

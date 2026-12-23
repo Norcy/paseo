@@ -206,9 +206,10 @@ export async function codexHandoff(
   void run()
     .catch((error: unknown) => {
       logger.warn({ threadId, phase: job.phase ?? "waiting", err: error }, "codex.handoff.failed");
-      // 已取得写入权时保留失败阶段，手机才能区分同步失败和桌面端仍在占用。
+      // 仅重试同步或进入同步后重新被占用才退回 owned；首次接手在获取写入权时仍报占用须返回失败。
       if (
         target === "agent" &&
+        (syncOnly || job.phase === "syncing") &&
         error instanceof Error &&
         error.message.includes("already has an active writer")
       ) {
