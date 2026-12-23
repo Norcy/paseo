@@ -90,6 +90,20 @@ async function desktop(threadId: string, release: boolean): Promise<string> {
   return "absent";
 }
 
+async function requestIdleRelease(threadId: string): Promise<string> {
+  // 桌面端已接受释放请求，但关闭通知可能迟到。只复查占用，不能再次释放或把仍在占用的对话当作成功。
+  return await desktop(threadId, true).catch(async (error: unknown) => {
+    if (
+      error instanceof Error &&
+      error.message === "Timed out waiting for Codex to close the thread" &&
+      (await desktop(threadId, false)) === "absent"
+    ) {
+      return "absent";
+    }
+    throw error;
+  });
+}
+
 export async function releaseIdleCodexThread(
   threadId: string,
   validate: () => Promise<void>,
@@ -97,17 +111,7 @@ export async function releaseIdleCodexThread(
   for (;;) {
     // 等待期间原对话可能已归档或切换提供商，先核对再让桌面端放手。
     await validate();
-    // 桌面端已接受释放请求，但关闭通知可能迟到。只复查占用，不能再次释放或把仍在占用的对话当作成功。
-    const state = await desktop(threadId, true).catch(async (error: unknown) => {
-      if (
-        error instanceof Error &&
-        error.message === "Timed out waiting for Codex to close the thread" &&
-        (await desktop(threadId, false)) === "absent"
-      ) {
-        return "absent";
-      }
-      throw error;
-    });
+    const state = await requestIdleRelease(threadId);
     if (state !== "waiting") {
       break;
     }
