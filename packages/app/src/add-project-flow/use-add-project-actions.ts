@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useRef, type Dispatch, type SetStateAction } from "react";
-import { Platform } from "react-native";
-import { router } from "expo-router";
 import type { WorkspaceProjectDescriptorPayload } from "@getpaseo/protocol/messages";
 import { useToast } from "@/contexts/toast-context";
 import { pickDirectory } from "@/desktop/pick-directory";
@@ -15,7 +13,6 @@ import {
 } from "@/stores/navigation-active-workspace-store";
 import { usePanelStore } from "@/stores/panel-store";
 import { useSessionStore } from "@/stores/session-store";
-import { buildNewWorkspaceRoute } from "@/utils/host-routes";
 import {
   failAddProjectSubmission,
   startAddProjectSubmission,
@@ -84,38 +81,24 @@ export function useAddProjectActions(input: {
         setState((state) => failAddProjectSubmission(state, outcome.error));
         return;
       }
-      if (Platform.OS === "android") {
-        let conversation: NavigateToWorkspaceInput | undefined;
-        try {
-          conversation = await prepareProjectConversation(serverId, outcome.project);
-        } catch (error) {
-          // 项目已添加，提示打开对话失败。重新提交会重复克隆或创建目录。
-          if (isCurrent()) {
-            toast.error(error instanceof Error ? error.message : String(error));
-          }
+      let conversation: NavigateToWorkspaceInput | undefined;
+      try {
+        conversation = await prepareProjectConversation(serverId, outcome.project);
+      } catch (error) {
+        // 项目已添加，提示打开对话失败。重新提交会重复克隆或创建目录。
+        if (isCurrent()) {
+          toast.error(error instanceof Error ? error.message : String(error));
         }
-        if (!isCurrent()) {
-          return;
-        }
-        submissionRef.current = null;
-        onClose();
-        if (conversation) {
-          navigateToWorkspace(conversation);
-          usePanelStore.getState().showMobileAgent();
-        }
+      }
+      if (!isCurrent()) {
         return;
       }
       submissionRef.current = null;
       onClose();
-      usePanelStore.getState().showMobileAgent();
-      router.push(
-        buildNewWorkspaceRoute({
-          serverId,
-          projectId: outcome.project.projectId,
-          sourceDirectory: outcome.project.projectRootPath,
-          displayName: outcome.project.projectDisplayName,
-        }),
-      );
+      if (conversation) {
+        navigateToWorkspace(conversation);
+        usePanelStore.getState().showMobileAgent();
+      }
     },
     [onClose, setState, toast],
   );

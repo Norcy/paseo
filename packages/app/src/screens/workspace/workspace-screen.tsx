@@ -38,7 +38,7 @@ import {
 } from "react";
 import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useIsFocused } from "expo-router/react-navigation";
-import { BackHandler, Platform, Text, View } from "react-native";
+import { BackHandler, Text, View } from "react-native";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter, type Href } from "expo-router";
 import * as Clipboard from "expo-clipboard";
@@ -1034,14 +1034,6 @@ function useLastMainPane(input: {
     lastMainPaneRef.current.paneId = focusedPaneId;
   }
   return lastMainPaneRef;
-}
-
-function resolveCompactConversationTitle(
-  platform: string,
-  conversationTitle: string | null,
-  workspaceTitle: string,
-): string {
-  return platform === "android" && conversationTitle ? conversationTitle : workspaceTitle;
 }
 
 /** The docked explorer beside the center column takes the top-right window-chrome corner. */
@@ -3083,7 +3075,6 @@ function WorkspaceScreenContent({
     (paneTabs: WorkspaceCompactHeaderTabs | null, actionsOnly = false) => {
       const activeTarget = activeTab?.descriptor.target;
       const isConversation =
-        Platform.OS === "android" &&
         isMobile &&
         paneTabs !== null &&
         (activeTarget?.kind === "agent" || activeTarget?.kind === "draft");
@@ -3096,11 +3087,11 @@ function WorkspaceScreenContent({
           inDesktopTitlebar={explorerControls.inDesktopTitlebar}
           explorerAction={isConversation ? null : explorerControls.compactAction}
           isLoading={isWorkspaceHeaderLoading}
-          title={resolveCompactConversationTitle(
-            Platform.OS,
-            activeConversationTitle,
-            workspaceHeaderTitle,
-          )}
+          title={
+            isConversation && activeConversationTitle
+              ? activeConversationTitle
+              : workspaceHeaderTitle
+          }
           subtitle={isConversation ? undefined : workspaceHeaderSubtitle}
           isSubtitleDistinct={isWorkspaceHeaderSubtitleDistinct}
           serverId={normalizedServerId}
