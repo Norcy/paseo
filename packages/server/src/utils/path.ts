@@ -32,6 +32,34 @@ export function areEquivalentPaths(left: string, right: string): boolean {
   );
 }
 
+/**
+ * 比较两个目录路径是否指向同一目录。
+ * 先按字符串比较；仅在大小写不同时核实磁盘真实路径，避免把符号链接指向的不同入口归到同一项目或工作区。
+ */
+export function areSameDirectoryPath(left: string, right: string): boolean {
+  if (areEquivalentPaths(left, right)) {
+    return true;
+  }
+  return left.toLowerCase() === right.toLowerCase() && createRealpathAwarePathMatcher(left)(right);
+}
+
+/**
+ * 在大小写不敏感的文件系统上把目录路径规范为磁盘实际大小写。
+ * 仅当真实路径与输入路径仅大小写不同时替换，避免把符号链接改写成目标目录。
+ */
+export function canonicalizeDirectoryCase(inputPath: string): string {
+  const resolved = nodePath.resolve(inputPath);
+  try {
+    const real = realpathSync.native(resolved);
+    if (real.toLowerCase() === resolved.toLowerCase()) {
+      return real;
+    }
+  } catch {
+    // 目录不存在或无权访问时保留原路径。
+  }
+  return resolved;
+}
+
 export function createPathEquivalenceMatcher(target: string): (candidate: string) => boolean {
   const targetLooksWindows = looksLikeDefiniteWindowsPath(target);
   const compareAsWindows = targetLooksWindows;

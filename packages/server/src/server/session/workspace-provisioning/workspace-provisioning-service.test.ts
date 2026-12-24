@@ -1,7 +1,15 @@
 import { execFileSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
-import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+} from "node:fs";
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 
@@ -1586,5 +1594,24 @@ describe("checkout approval state on open and unarchive", () => {
 
     expect(workspaceRegistry.isPublicationDeferred(record.workspaceId)).toBe(false);
     expect(publishedIds).toEqual([record.workspaceId]);
+  });
+
+  test("reuses workspace and canonicalizes directory case on case-insensitive filesystems", async () => {
+    const baseDir = realpathSync.native(tmpDir);
+    const actualDir = path.join(baseDir, "MixedCaseRepo");
+    const alternateDir = path.join(baseDir, "mixedcaserepo");
+    mkdirSync(actualDir);
+    if (!existsSync(alternateDir)) {
+      return;
+    }
+
+    const first = await provisioning.findOrCreateWorkspaceForDirectory(alternateDir);
+    const second = await provisioning.findOrCreateWorkspaceForDirectory(actualDir);
+
+    expect(first.cwd).toBe(actualDir);
+    expect(second.workspaceId).toBe(first.workspaceId);
+    expect((await workspaceRegistry.listAll()).map((item) => item.workspaceId)).toEqual([
+      first.workspaceId,
+    ]);
   });
 });

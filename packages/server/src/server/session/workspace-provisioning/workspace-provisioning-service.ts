@@ -20,7 +20,11 @@ import {
 import type { WorkspaceGitService } from "../../workspace-git-service.js";
 import type { CreatePaseoWorktreeWorkflowResult } from "../../worktree-session.js";
 import { deriveProjectKey } from "../../project-key.js";
-import { areEquivalentPaths, createRealpathAwarePathMatcher } from "../../../utils/path.js";
+import {
+  areSameDirectoryPath,
+  canonicalizeDirectoryCase,
+  createRealpathAwarePathMatcher,
+} from "../../../utils/path.js";
 import type { UntrustedWorkspaceSource } from "../../workspace-automation-gate.js";
 import { readPaseoWorktreeMetadata } from "../../../utils/worktree-metadata.js";
 
@@ -216,7 +220,7 @@ export function createWorkspaceProvisioningService(deps: {
   }
 
   async function findOrCreateProjectForDirectory(cwd: string): Promise<PersistedProjectRecord> {
-    const rootPath = resolve(cwd);
+    const rootPath = canonicalizeDirectoryCase(cwd);
     const checkout = await workspaceGitService.getCheckout(rootPath);
     const timestamp = new Date().toISOString();
     return projectRegistry.getOrCreateActiveByRoot({
@@ -264,7 +268,7 @@ export function createWorkspaceProvisioningService(deps: {
     projectId?: string,
     context?: CreateDirectoryWorkspaceContext,
   ): Promise<PersistedWorkspaceRecord> {
-    const normalizedCwd = resolve(cwd);
+    const normalizedCwd = canonicalizeDirectoryCase(cwd);
     const checkout = await workspaceGitService.getCheckout(normalizedCwd);
     let project: PersistedProjectRecord;
     if (projectId) {
@@ -378,10 +382,11 @@ export function createWorkspaceProvisioningService(deps: {
     const workspaces = await workspaceRegistry.listActive();
     const sourceWorkspace =
       workspaces.find(
-        (workspace) => !workspace.archivedAt && areEquivalentPaths(workspace.cwd, input.sourceCwd),
+        (workspace) =>
+          !workspace.archivedAt && areSameDirectoryPath(workspace.cwd, input.sourceCwd),
       ) ??
       workspaces.find(
-        (workspace) => !workspace.archivedAt && areEquivalentPaths(workspace.cwd, input.repoRoot),
+        (workspace) => !workspace.archivedAt && areSameDirectoryPath(workspace.cwd, input.repoRoot),
       );
     if (sourceWorkspace) {
       const project = await projectRegistry.get(sourceWorkspace.projectId);
@@ -417,7 +422,7 @@ export function createWorkspaceProvisioningService(deps: {
     // Path-based discovery selects public work; explicit-ID recovery bypasses this selector.
     const workspaces = (await workspaceRegistry.listAll())
       .filter(
-        (workspace) => !workspace.background && areEquivalentPaths(workspace.cwd, normalizedCwd),
+        (workspace) => !workspace.background && areSameDirectoryPath(workspace.cwd, normalizedCwd),
       )
       .sort(
         (left, right) =>
@@ -433,7 +438,7 @@ export function createWorkspaceProvisioningService(deps: {
   }
 
   async function findOrCreateWorkspaceForDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
-    const normalizedCwd = resolve(cwd);
+    const normalizedCwd = canonicalizeDirectoryCase(cwd);
     const existing = await findWorkspaceForDirectory(normalizedCwd);
     if (!existing) return createWorkspaceForDirectory(normalizedCwd);
     // Opening a directory explicitly recovers an archived workspace at that path.
@@ -444,7 +449,7 @@ export function createWorkspaceProvisioningService(deps: {
 
   /** A fresh workspace at `cwd`, in the project of the workspace already there when one exists. */
   async function createWorkspaceBesideDirectory(cwd: string): Promise<PersistedWorkspaceRecord> {
-    const normalizedCwd = resolve(cwd);
+    const normalizedCwd = canonicalizeDirectoryCase(cwd);
     const existing = await findWorkspaceForDirectory(normalizedCwd);
     return createWorkspaceForDirectory(normalizedCwd, null, existing?.projectId, {
       inheritWorktreeProject: true,
@@ -593,7 +598,7 @@ export function createWorkspaceProvisioningService(deps: {
     }
     if (project.archivedAt || workspace.archivedAt) {
       const projectCheckout =
-        checkout && areEquivalentPaths(project.rootPath, workspace.cwd)
+        checkout && areSameDirectoryPath(project.rootPath, workspace.cwd)
           ? checkout
           : await workspaceGitService.getCheckout(project.rootPath);
       const kind = projectCheckout.isGit ? "git" : "non_git";
@@ -641,7 +646,7 @@ export function createWorkspaceProvisioningService(deps: {
     workspaceCheckout?: Awaited<ReturnType<WorkspaceGitService["getCheckout"]>>,
   ): Promise<PersistedProjectRecord> {
     const projectCheckout =
-      workspaceCwd && workspaceCheckout && areEquivalentPaths(project.rootPath, workspaceCwd)
+      workspaceCwd && workspaceCheckout && areSameDirectoryPath(project.rootPath, workspaceCwd)
         ? workspaceCheckout
         : await workspaceGitService.getCheckout(project.rootPath);
     const kind: PersistedProjectRecord["kind"] = projectCheckout.isGit ? "git" : "non_git";

@@ -46,13 +46,14 @@ async function findOrCreateDefaultWorkspace(
       page: { limit: 200, cursor },
     });
     candidates.push(
-      ...page.entries.filter(
-        (workspace) =>
+      ...page.entries.filter((workspace) => {
+        return (
           workspace.projectId === project.projectId &&
-          workspace.workspaceDirectory === project.projectRootPath &&
+          workspace.workspaceDirectory.toLowerCase() === project.projectRootPath.toLowerCase() &&
           workspace.workspaceKind !== "worktree" &&
-          !workspace.background,
-      ),
+          !workspace.background
+        );
+      }),
     );
     cursor = page.pageInfo.nextCursor ?? undefined;
   } while (cursor);
