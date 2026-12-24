@@ -306,53 +306,18 @@ function ImportResults({
           {items.map((entry, index) => {
             const divider = index > 0 ? styles.rowDivider : undefined;
             if (entry.kind === "failure") {
-              const { sessionId, title, error: raw, cwd } = entry.item;
-              const busy = raw.includes("already has an active writer");
-              const reason = translateFailureReason(raw, busy, t);
-              const showHandoff = busy && handoff && finished;
-              const projectName = resolveProjectName(cwd, projects);
               return (
-                <View key={`failure:${sessionId}`} style={[styles.failureRow, divider]}>
-                  <View style={styles.rowHeader}>
-                    <View style={styles.rowText}>
-                      <Text style={styles.title} numberOfLines={1}>
-                        {title}
-                      </Text>
-                      {projectName ? (
-                        <Text style={styles.subtitle} numberOfLines={1}>
-                          {projectName}
-                        </Text>
-                      ) : null}
-                    </View>
-                    <View style={styles.rowStatus}>
-                      <StatusBadge label={t("importSession.bulk.failed")} variant="error" />
-                    </View>
-                  </View>
-                  <View style={styles.failureDetails}>
-                    {!showHandoff ? <Text style={styles.hint}>{reason}</Text> : null}
-                    {showHandoff ? (
-                      <CodexHandoff
-                        serverId={serverId}
-                        target="import"
-                        id={sessionId}
-                        onReady={refresh}
-                        occupied
-                      />
-                    ) : null}
-                    {reason !== raw || finished ? (
-                      <View style={styles.failureActions}>
-                        <View style={styles.failureDetailsToggle}>
-                          {reason !== raw ? <ErrorDetails error={raw} /> : null}
-                        </View>
-                        {finished ? (
-                          <Button size="sm" variant="secondary" onPress={retryOne(sessionId)}>
-                            {t("importSession.bulk.retry")}
-                          </Button>
-                        ) : null}
-                      </View>
-                    ) : null}
-                  </View>
-                </View>
+                <FailureRow
+                  key={`failure:${entry.item.sessionId}`}
+                  item={entry.item}
+                  projectName={resolveProjectName(entry.item.cwd, projects)}
+                  serverId={serverId}
+                  handoff={handoff}
+                  finished={finished}
+                  divider={index > 0}
+                  onRetry={retryOne(entry.item.sessionId)}
+                  onRefresh={refresh}
+                />
               );
             }
             if (entry.kind === "waiting") {
@@ -409,6 +374,86 @@ function ImportResults({
         </View>
       ) : null}
     </>
+  );
+}
+
+function FailureRow({
+  item,
+  projectName,
+  serverId,
+  handoff,
+  finished,
+  divider,
+  onRetry,
+  onRefresh,
+}: {
+  item: FailureItem;
+  projectName: string | undefined;
+  serverId: string;
+  handoff: boolean;
+  finished: boolean;
+  divider: boolean;
+  onRetry: () => void;
+  onRefresh: () => void;
+}) {
+  const { t } = useTranslation();
+  const [handoffError, setHandoffError] = useState("");
+  const { sessionId, title, error: raw } = item;
+  const busy = raw.includes("already has an active writer");
+  const showHandoff = busy && handoff && finished;
+  const reason = translateFailureReason(raw, busy, t);
+
+  let trailing = <StatusBadge label={t("importSession.bulk.failed")} variant="error" />;
+  if (showHandoff) {
+    trailing = (
+      <CodexHandoff
+        serverId={serverId}
+        target="import"
+        id={sessionId}
+        onReady={onRefresh}
+        onError={setHandoffError}
+        occupied
+      />
+    );
+  } else if (finished) {
+    trailing = (
+      <Button size="sm" variant="secondary" onPress={onRetry}>
+        {t("importSession.bulk.retry")}
+      </Button>
+    );
+  }
+
+  let details = null;
+  if (showHandoff) {
+    if (handoffError) {
+      details = <Text style={styles.failureError}>{handoffError}</Text>;
+    }
+  } else {
+    details = (
+      <View style={styles.failureDetails}>
+        <Text style={styles.hint}>{reason}</Text>
+        {reason !== raw ? <ErrorDetails error={raw} /> : null}
+      </View>
+    );
+  }
+
+  return (
+    <View style={[styles.failureRow, divider ? styles.rowDivider : undefined]}>
+      <View style={styles.rowHeader}>
+        <View style={styles.rowText}>
+          <Text style={styles.title} numberOfLines={1}>
+            {title}
+          </Text>
+          {projectName ? (
+            <Text style={styles.subtitle} numberOfLines={1}>
+              {projectName}
+            </Text>
+          ) : null}
+        </View>
+        <View style={styles.rowStatus}>{trailing}</View>
+      </View>
+      {details}
+    </View>
   );
 }
 
@@ -546,17 +591,11 @@ const styles = StyleSheet.create((theme) => {
       paddingHorizontal: theme.spacing[4],
     },
     failureDetails: {
-      gap: theme.spacing[2],
+      gap: theme.spacing[1],
     },
-    failureActions: {
-      flexDirection: "row",
-      alignItems: "flex-start",
-      justifyContent: "space-between",
-      gap: theme.spacing[2],
-    },
-    failureDetailsToggle: {
-      flex: 1,
-      minWidth: 0,
+    failureError: {
+      color: theme.colors.statusDanger,
+      fontSize: theme.fontSize.sm,
     },
     errorDetails: {
       gap: theme.spacing[1],

@@ -1513,6 +1513,7 @@ describe("one-click Codex import", () => {
 
   it("shows failure details on demand and translates the Codex writer error", async () => {
     mockHostFeatures.current.codexSync = true;
+    mockHostFeatures.current.codexHandoff = false;
     bulkRuntime.connected = true;
     bulkRuntime.client.startCodexImport.mockResolvedValue({
       ...completed,
@@ -1529,12 +1530,12 @@ describe("one-click Codex import", () => {
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
 
     await screen.findByText("A chat open in Codex");
-    expect(screen.getByText("Failed")).not.toBeNull();
     expect(screen.getByText("Open in Codex")).not.toBeNull();
+    expect(screen.queryByText("Failed")).toBeNull();
     fireEvent.click(screen.getByText("Show failure reasons"));
     expect(screen.getByText(/Failed to resume/)).not.toBeNull();
     bulkRuntime.client.startCodexImport.mockResolvedValue(completed);
-    fireEvent.click(screen.getByText("Retry"));
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => {
       expect(bulkRuntime.client.startCodexImport).toHaveBeenLastCalledWith(["managed-by-codex"]);
     });
@@ -1548,7 +1549,14 @@ describe("one-click Codex import", () => {
       ...completed,
       skipped: 0,
       results: [],
-      failures: [{ sessionId: "target", title: "Busy", error: "already has an active writer" }],
+      failures: [
+        {
+          sessionId: "target",
+          title: "Busy",
+          cwd: "/tmp/Paseo",
+          error: "already has an active writer",
+        },
+      ],
     });
     const handoff = bulkRuntime.client.codexHandoff;
     handoff
@@ -1557,6 +1565,9 @@ describe("one-click Codex import", () => {
       .mockResolvedValueOnce({ status: "ready" });
     render(<CodexImportSheet serverId="server-1" onClose={vi.fn()} />);
     await screen.findByText("Busy");
+    expect(screen.getByText("Paseo")).not.toBeNull();
+    expect(screen.queryByText("Failed")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
     bulkRuntime.client.getCodexImport.mockResolvedValue({
       job: { ...completed, imported: 3, skipped: 0 },
     });

@@ -67,6 +67,7 @@ export function CodexHandoff({
   occupied,
   running,
   onReady,
+  onError,
   sendFailure,
 }: {
   serverId: string;
@@ -75,6 +76,7 @@ export function CodexHandoff({
   occupied: boolean;
   running?: boolean;
   onReady: (id: string) => void;
+  onError?: (error: string) => void;
   sendFailure?: ReactNode;
 }) {
   const { t } = useTranslation();
@@ -186,6 +188,9 @@ export function CodexHandoff({
       setStatus("ready");
     }
   }, [running, sendFailure, status, occupied]);
+  useEffect(() => {
+    onError?.(error);
+  }, [error, onError]);
   if (!available || !client) {
     return sendFailure ?? null;
   }
@@ -197,18 +202,13 @@ export function CodexHandoff({
     return null;
   }
   const waiting = status === "waiting" || status === "acquiring" || status === "syncing";
-  let label = t("importSession.bulk.handoff");
-  if (status === "syncFailed") {
-    label = t("importSession.bulk.retrySync");
-  }
-  if (status === "waiting") {
-    label = t("importSession.bulk.waiting");
-  }
-  if (status === "acquiring") {
-    label = t("importSession.bulk.acquiring");
-  }
-  if (status === "syncing") {
-    label = t("importSession.bulk.syncing");
+  const label = handoffButtonLabel(status, t);
+  if (target === "import") {
+    return (
+      <Button size="sm" variant="secondary" disabled={waiting} onPress={start}>
+        {label}
+      </Button>
+    );
   }
   return (
     <>
@@ -225,4 +225,20 @@ export function CodexHandoff({
       </Button>
     </>
   );
+}
+
+function handoffButtonLabel(status: string, t: ReturnType<typeof useTranslation>["t"]): string {
+  if (status === "syncFailed") {
+    return t("importSession.bulk.retrySync");
+  }
+  if (status === "waiting") {
+    return t("importSession.bulk.waiting");
+  }
+  if (status === "acquiring") {
+    return t("importSession.bulk.acquiring");
+  }
+  if (status === "syncing") {
+    return t("importSession.bulk.syncing");
+  }
+  return t("importSession.bulk.handoff");
 }
