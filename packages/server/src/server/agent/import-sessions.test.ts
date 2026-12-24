@@ -1414,25 +1414,25 @@ test.skipIf(process.platform === "win32")(
 );
 
 test.skipIf(process.platform === "win32")(
-  "bulk import waits only for new busy threads and rechecks concurrent imports",
+  "bulk import releases idle desktop threads immediately and does not wait for busy threads",
   async () => {
     const home = mkdtempSync(path.join(tmpdir(), "ho-"));
     const dir = path.join(home, ".paseo", "codex-handoff");
     mkdirSync(dir, { recursive: true });
     const requests: string[] = [];
     const imported = new Set(["existing"]);
+    const released = new Set<string>();
     const server = createServer((req, res) => {
       requests.push(req.url!);
+      if (req.url === "/busy") {
+        res.end("waiting");
+        return;
+      }
       if (req.url === "/other") {
         imported.add("other");
       }
-      res.end(
-        requests.filter((url) => {
-          return url === req.url;
-        }).length === 1
-          ? "waiting"
-          : "released",
-      );
+      released.add(req.url!.slice(1));
+      res.end("released");
     });
     server.listen(path.join(dir, "1.sock"));
     await once(server, "listening");
@@ -1441,7 +1441,7 @@ test.skipIf(process.platform === "win32")(
       const importer = new CodexSessionImport();
       importer.start({
         list: async () => {
-          return ["busy", "existing", "other", "free"].map((id) => {
+          return ["busy", "idle", "existing", "other", "free"].map((id) => {
             return { providerHandleId: id, cwd: home, title: id, firstPromptPreview: null };
           });
         },
@@ -1450,7 +1450,7 @@ test.skipIf(process.platform === "win32")(
           return imported.has(id) ? { agentId: id, archived: false } : undefined;
         },
         import: async ({ providerHandleId: id }) => {
-          if (id !== "free" && requests.length < 3) {
+          if (id !== "free" && !released.has(id)) {
             throw new Error("thread already has an active writer");
           }
           imported.add(id);
@@ -1459,26 +1459,22 @@ test.skipIf(process.platform === "win32")(
       });
       await vi.waitFor(() => {
         expect(importer.get()).toMatchObject({
-          status: "running",
-          imported: 1,
-          skipped: 1,
-          waiting: [{ sessionId: "busy" }, { sessionId: "other" }],
-          failures: [],
+          status: "completed",
+          imported: 2,
+          skipped: 2,
+          failures: [
+            {
+              sessionId: "busy",
+              title: "busy",
+              cwd: home,
+              error: "thread already has an active writer",
+            },
+          ],
+          error: null,
         });
       });
-      await vi.waitFor(
-        () => {
-          expect(importer.get()).toMatchObject({
-            status: "completed",
-            imported: 2,
-            skipped: 2,
-            failures: [],
-            error: null,
-          });
-        },
-        { timeout: 3500 },
-      );
-      expect(requests.sort()).toEqual(["/busy", "/busy", "/other"]);
+      expect(importer.get()?.waiting).toBeUndefined();
+      expect(requests).toEqual(["/busy", "/idle", "/other"]);
     } finally {
       vi.unstubAllEnvs();
       server.close();

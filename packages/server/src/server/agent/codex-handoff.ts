@@ -94,7 +94,7 @@ async function desktop(threadId: string, release: boolean): Promise<string> {
   return "absent";
 }
 
-async function requestIdleRelease(threadId: string): Promise<string> {
+export async function requestIdleRelease(threadId: string): Promise<string> {
   // 桌面端已接受释放请求，但关闭通知可能迟到。只复查占用，不能再次释放或把仍在占用的对话当作成功。
   return await desktop(threadId, true).catch(async (error: unknown) => {
     if (

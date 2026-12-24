@@ -1,4 +1,4 @@
-import { releaseIdleCodexThread } from "./codex-handoff.js";
+import { requestIdleRelease } from "./codex-handoff.js";
 import type { CodexImportJob } from "@getpaseo/protocol/messages";
 
 export interface CodexImportCandidate {
@@ -120,8 +120,6 @@ export class CodexSessionImport {
       });
       job.imported++;
     }
-    const pending: Promise<void>[] = [];
-    const waiting: NonNullable<CodexImportJob["waiting"]> = [];
     function reportError(error: unknown): void {
       job.error = error instanceof Error ? error.message : String(error);
     }
@@ -142,22 +140,29 @@ export class CodexSessionImport {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    async function handoff(session: CodexImportCandidate, title: string): Promise<void> {
-      const sessionId = session.providerHandleId;
-      const entry = { sessionId, title, cwd: session.cwd };
-      waiting.push(entry);
-      job.waiting = waiting;
+    async function importNew(session: CodexImportCandidate, title: string): Promise<void> {
       try {
-        await releaseIdleCodexThread(sessionId, async () => {
-          if (await deps.find(sessionId)) {
-            throw new Error("Codex session already imported");
-          }
-        });
         await add(session, title);
       } catch (error) {
-        await fail(session, title, error);
-      } finally {
-        waiting.splice(waiting.indexOf(entry), 1);
+        // 同步只自动释放桌面端空闲对话；正在运行或等待审批的对话不再等待，留给用户在结果页按需解除占用。
+        if (!(error instanceof Error) || !error.message.includes("already has an active writer")) {
+          await fail(session, title, error);
+          return;
+        }
+        try {
+          if ((await requestIdleRelease(session.providerHandleId)) !== "released") {
+            await fail(session, title, error);
+            return;
+          }
+          const current = await deps.find(session.providerHandleId);
+          if (current) {
+            linked(session, title, current);
+            return;
+          }
+          await add(session, title);
+        } catch (releaseError) {
+          await fail(session, title, releaseError);
+        }
       }
     }
     try {
@@ -211,23 +216,12 @@ export class CodexSessionImport {
           }
           continue;
         }
-        try {
-          await add(session, title);
-        } catch (error) {
-          // 只有占用冲突才交接。单独等待这条对话，不让审批或长任务堵住后续导入。
-          if (error instanceof Error && error.message.includes("already has an active writer")) {
-            pending.push(handoff(session, title).catch(reportError));
-          } else {
-            await fail(session, title, error);
-          }
-        }
+        await importNew(session, title);
       }
     } catch (error) {
       reportError(error);
     } finally {
       job.currentTitle = null;
-      await Promise.all(pending);
-      delete job.waiting;
       job.status = "completed";
     }
   }
