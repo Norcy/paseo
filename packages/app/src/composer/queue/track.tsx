@@ -1,4 +1,10 @@
-import { useCallback, useMemo, type ReactElement, type ReactNode } from "react";
+import {
+  useCallback,
+  useImperativeHandle,
+  useMemo,
+  type ReactElement,
+  type ReactNode,
+} from "react";
 import { Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -24,6 +30,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { ICON_SIZE } from "@/styles/theme";
 import {
   cancelQueuedMessage,
+  editLatestQueuedMessage,
   editQueuedMessage,
   sendQueuedMessageNow,
   type RestoredQueuedMessage,
@@ -45,6 +52,8 @@ const QUEUE_MAX_HEIGHT = 240;
 const QUEUE_MAX_HEIGHT_COMPACT = 140;
 
 interface ComposerQueueTrackProps {
+  ref: React.Ref<() => boolean>;
+  hidden: boolean;
   serverId: string;
   agentId: string;
   /** The user's send behavior setting. Send now interrupts only when it is `interrupt`; otherwise it steers. */
@@ -57,6 +66,8 @@ interface ComposerQueueTrackProps {
 
 /** The messages the host holds for this agent, in the order it will send them. */
 export function ComposerQueueTrack({
+  ref,
+  hidden,
   serverId,
   agentId,
   sendBehavior,
@@ -103,6 +114,15 @@ export function ComposerQueueTrack({
     [model, sendBehavior, onError],
   );
 
+  useImperativeHandle(ref, () => {
+    return () => {
+      return editLatestQueuedMessage(queue, handleEdit);
+    };
+  }, [handleEdit, queue]);
+
+  if (hidden) {
+    return null;
+  }
   const failedToLoad = queue.status === "error";
   if (view.rows.length === 0 && !failedToLoad) return null;
 

@@ -1,8 +1,13 @@
 import type { PaseoAgentQueueItem } from "@getpaseo/client";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAgentQueueModel } from "@/agent-queue/model";
 import { startAgentQueueDaemon, type AgentQueueDaemon } from "@/test/agent-queue-daemon";
-import { cancelQueuedMessage, editQueuedMessage, sendQueuedMessageNow } from "./actions";
+import {
+  cancelQueuedMessage,
+  editLatestQueuedMessage,
+  editQueuedMessage,
+  sendQueuedMessageNow,
+} from "./actions";
 
 const upload = {
   type: "uploaded_file" as const,
@@ -24,6 +29,23 @@ const queued: PaseoAgentQueueItem = {
   held: false,
   state: "queued",
 };
+
+it("edits the last queued user message once and falls back to history only without one", () => {
+  const edit = vi.fn();
+  const busy = new Set<string>();
+  const items: PaseoAgentQueueItem[] = [
+    queued,
+    { ...queued, id: "b" },
+    { ...queued, id: "c", sender: { kind: "agent_message", agentId: "child" } },
+  ];
+  const queue = { items, busy, held: false, status: "ready" as const };
+  expect(editLatestQueuedMessage(queue, edit)).toBe(true);
+  expect(edit).toHaveBeenCalledWith("b");
+  busy.add("b");
+  expect(editLatestQueuedMessage(queue, edit)).toBe(true);
+  expect(editLatestQueuedMessage({ ...queue, items: items.slice(2) }, edit)).toBe(false);
+  expect(edit).toHaveBeenCalledTimes(1);
+});
 
 const daemons: AgentQueueDaemon[] = [];
 

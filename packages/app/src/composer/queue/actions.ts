@@ -1,4 +1,4 @@
-import type { AgentQueueModel } from "@/agent-queue";
+import type { AgentQueueModel, AgentQueueSnapshot } from "@/agent-queue";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { SendBehavior } from "@/composer/input/state";
 import { toStagedProviderSwitch, type StagedProviderSwitch } from "@/composer/provider-switch";
@@ -15,6 +15,23 @@ interface WithdrawInput {
   messageId: string;
   /** The message left the queue before the host got the request. */
   alreadySending: () => void;
+}
+
+export function editLatestQueuedMessage(
+  queue: AgentQueueSnapshot,
+  edit: (messageId: string) => void,
+): boolean {
+  const item = queue.items.findLast((message) => {
+    return message.sender.kind === "user" && message.state === "queued";
+  });
+  if (!item) {
+    return false;
+  }
+  // 撤回期间连续按 ↑ 仍要拦截，避免取出更早的消息或把历史填进输入框。
+  if (!queue.busy.has(item.id)) {
+    edit(item.id);
+  }
+  return true;
 }
 
 /** Moves a queued message back into the composer. Only the host can say it is still queued. */

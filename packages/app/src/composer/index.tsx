@@ -1345,6 +1345,7 @@ function ComposerContentImpl({
     [cursor],
   );
   useEffect(() => () => cursorPublication.cancel(), [cursorPublication]);
+  const editLatestQueued = useRef<() => boolean>(null);
   const autocompleteRef = useRef<ComposerAutocompleteHandle>(null);
   const recall = useMemo(() => new ComposerRecall(), []);
   const [isProcessing, setIsProcessing] = useState(false);
@@ -2112,10 +2113,21 @@ function ComposerContentImpl({
     [attachments, buildOutgoingAttachments, runComposerClientCommand, sendMessageWithContent],
   );
 
-  // An open autocomplete owns the arrows; otherwise they may recall sent messages.
   const handleCommandKeyPress = useCallback(
     (event: ComposerKeyPressEvent) => {
       if (autocompleteRef.current?.onKeyPress(event)) return true;
+      if (
+        isWeb &&
+        event.key === "ArrowUp" &&
+        !event.hasModifier &&
+        event.input.text.length === 0 &&
+        attachments.length === 0 &&
+        !stagedSwitch &&
+        editLatestQueued.current?.()
+      ) {
+        event.preventDefault();
+        return true;
+      }
       const recalledText = recall.handleKeyPress(event, () =>
         selectAgentSentMessages(useSessionStore.getState().sessions[serverId], agentId),
       );
@@ -2124,7 +2136,7 @@ function ComposerContentImpl({
       replaceUserInput(recalledText);
       return true;
     },
-    [agentId, recall, replaceUserInput, serverId],
+    [agentId, attachments.length, recall, replaceUserInput, serverId, stagedSwitch],
   );
 
   const cancelButtonStyle = useCallback(
@@ -2638,8 +2650,10 @@ function ComposerContentImpl({
           dataSet={isFullscreen ? undefined : CHAT_COLUMN_RAIL_DATASET}
         >
           <View style={inputAreaContentStyle}>
-            {!isFullscreen && hasAgent && supportsQueue ? (
+            {(isWeb || !isFullscreen) && hasAgent && supportsQueue ? (
               <ComposerQueueTrack
+                ref={editLatestQueued}
+                hidden={isFullscreen}
                 serverId={serverId}
                 agentId={agentId}
                 sendBehavior={appSettings.sendBehavior}
