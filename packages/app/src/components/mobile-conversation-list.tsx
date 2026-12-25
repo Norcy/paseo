@@ -318,7 +318,10 @@ function ConversationRow({
         <View style={styles.conversationIcon}>
           <ConversationIcon bucket={descriptor.statusBucket} />
         </View>
-        <Text numberOfLines={1} style={styles.conversationTitle}>
+        <Text
+          numberOfLines={1}
+          style={[styles.conversationTitle, selected && styles.conversationTitleSelected]}
+        >
           {agent.title || fallbackTitle}
         </Text>
       </PressHighlight>
@@ -421,8 +424,9 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
     borderRadius: theme.borderRadius.full,
   },
-  rowSelected: { backgroundColor: theme.colors.surface2 },
-  rowPressed: { backgroundColor: theme.colors.surface2 },
+  rowSelected: { backgroundColor: theme.colors.surfaceSidebarSelected },
+  rowPressed: { backgroundColor: theme.colors.surfaceSidebarHover },
+  conversationTitleSelected: { fontWeight: "600" },
   conversationTitle: {
     flex: 1,
     color: theme.colors.foreground,
