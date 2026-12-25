@@ -876,14 +876,24 @@ function resolveRetireFromSeq(
   if (!cut) return null;
   let retireFromSeq: number | undefined;
   if (cut.kind === "at_target") {
-    retireFromSeq = intent.targetSeq;
+    // 多条排队消息可合并为一次提交。提供方只能整批移除，选中批中任一条都要从第一条开始回退。
+    let first = prompts.findIndex((prompt) => {
+      return prompt.seqStart === intent.targetSeq;
+    });
+    const id = prompts[first]?.providerMessageId;
+    if (id) {
+      while (first > 0 && prompts[first - 1]?.providerMessageId === id) {
+        first -= 1;
+      }
+    }
+    retireFromSeq = prompts[first]?.seqStart;
   } else if (cut.retainedMessageId === null) {
     retireFromSeq = prompts[0]?.seqStart;
   } else {
     const retainedId = cut.retainedMessageId;
-    const retained = prompts.findIndex(
-      (prompt) => (prompt.providerMessageId ?? prompt.messageId) === retainedId,
-    );
+    const retained = prompts.findLastIndex((prompt) => {
+      return (prompt.providerMessageId ?? prompt.messageId) === retainedId;
+    });
     retireFromSeq = retained < 0 ? undefined : prompts[retained + 1]?.seqStart;
   }
   return retireFromSeq !== undefined && retireFromSeq <= intent.targetSeq ? retireFromSeq : null;
@@ -899,8 +909,24 @@ function judgeRewindEvidence(
   prompts: readonly TimelinePrompt[],
   providerPromptIds: readonly string[],
 ): TimelineRewindVerdict {
-  const known = prompts.filter((prompt) => !prompt.submitted || prompt.providerMessageId);
-  const keys = known.map((prompt) => prompt.providerMessageId ?? prompt.messageId);
+  // 提供方历史里每批只有一个消息 ID。核对历史和定位目标必须使用同一批次序号。
+  const keys: string[] = [];
+  let target = -1;
+  for (const prompt of prompts) {
+    if (prompt.submitted && !prompt.providerMessageId) {
+      continue;
+    }
+    const id = prompt.providerMessageId ?? prompt.messageId;
+    if (!id) {
+      return { kind: "unknown", reason: "A prompt has no provider id" };
+    }
+    if (keys.at(-1) !== id) {
+      keys.push(id);
+    }
+    if (prompt.messageId === intent.messageId) {
+      target = keys.length - 1;
+    }
+  }
   if (providerPromptIds.length === 0) {
     return { kind: "unknown", reason: "The provider history has no prompts" };
   }
@@ -909,7 +935,6 @@ function judgeRewindEvidence(
     return { kind: "unknown", reason: "The provider history differs from Paseo's" };
   }
   if (providerPromptIds.length === keys.length) return { kind: "unchanged" };
-  const target = known.findIndex((prompt) => prompt.messageId === intent.messageId);
   if (target < 0 || providerPromptIds.length > target) {
     return { kind: "unknown", reason: "The provider history ends after the rewind target" };
   }
