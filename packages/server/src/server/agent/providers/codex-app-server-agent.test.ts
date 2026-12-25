@@ -1545,6 +1545,33 @@ describe("Codex app-server provider", () => {
     );
   });
 
+  test("names a new thread before sending the handoff and leaves it alone on later turns", async () => {
+    const session = createSession({ title: "活动视图", thinkingOptionId: "medium" });
+    session.currentThreadId = null;
+    session.activeForegroundTurnId = null;
+    const request = vi.fn(async (method: string, _params: unknown) => {
+      if (method === "thread/start") {
+        return { thread: { id: "new-thread" } };
+      }
+      return {};
+    });
+    session.client = { request };
+    await session.startTurn("handoff");
+    expect(request).toHaveBeenNthCalledWith(2, "thread/name/set", {
+      threadId: "new-thread",
+      name: "活动视图",
+    });
+    expect(request.mock.calls[2]?.[0]).toBe("turn/start");
+    request.mockClear();
+    session.activeForegroundTurnId = null;
+    await session.startTurn("continue");
+    expect(
+      request.mock.calls.some(([method]) => {
+        return method === "thread/name/set";
+      }),
+    ).toBe(false);
+  });
+
   test("setMode auto-review sends approvalsReviewer to thread/start", async () => {
     const requests: Array<{ method: string; params: unknown }> = [];
     const session = createSession(

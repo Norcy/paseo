@@ -6562,6 +6562,15 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.threadPermissionMode = modeId;
     this.currentThreadId = threadId;
     this.instructionSnapshot.recordNewThread(threadId);
+    // 切换到 Codex 时首条消息以历史摘要开头。新线程先沿用 Paseo 标题，恢复已有线程时保留用户在 Codex 的改名。
+    const name = this.config.title?.trim();
+    if (name && !this.ephemeral) {
+      try {
+        await this.client.request("thread/name/set", { threadId, name });
+      } catch (err) {
+        this.logger.warn({ err, threadId }, "Failed to set the initial Codex thread name");
+      }
+    }
   }
 
   private buildThreadStartRequest(model: string, modeId: string): Record<string, unknown> {
