@@ -189,7 +189,7 @@ function mergeStoredAgentSnapshot(
   let previousSessions = overrides.hasPreviousSessionsOverride
     ? overrides.options?.previousSessions
     : existing?.previousSessions;
-  // Codex 编辑和回退会切换到新线程，旧线程仍在本机。覆盖关联前记住它，避免导入时又建一条对话。
+  // 旧版 Paseo 回退时会切换 Codex 线程。仍有旧主机写入记录时，保留原关联，避免同步时重复导入。
   if (
     existing?.persistence?.provider === "codex" &&
     record.persistence?.provider === "codex" &&

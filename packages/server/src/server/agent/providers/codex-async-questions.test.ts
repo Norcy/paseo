@@ -3,6 +3,7 @@ import { expect, test } from "vitest";
 import { CodexAppServerAgentSession } from "./codex-app-server-agent.js";
 import {
   createFakeCodexAppServer,
+  fakeCodexThreadHistory,
   waitForNextEvent,
   waitForTimelineToolCall,
 } from "./codex/test-utils/fake-app-server.js";
@@ -75,7 +76,7 @@ async function setup(metadata?: Record<string, unknown>, rejectSteer = false) {
 
 const answer = { behavior: "allow" as const, updatedInput: { answers: { "Question 1": "Green" } } };
 
-async function setupRewind(fail = false) {
+async function setupRewind(options: { reject?: boolean; loseResponse?: boolean } = {}) {
   const records = [
     { item: { ...questionItem, id: "earlier-pending" } },
     { item: { ...questionItem, id: "earlier-answered" }, resolution: ["Blue"] },
@@ -96,17 +97,17 @@ async function setupRewind(fail = false) {
     },
   ];
   const appServer = createFakeCodexAppServer({
-    "thread/read": (params) => {
-      const { threadId } = params as { threadId: string };
-      return {
-        thread: { id: threadId, turns: threadId === "thread-1" ? turns : turns.slice(0, 1) },
-      };
+    ...fakeCodexThreadHistory({ "thread-1": { historyMode: "paginated", turns } }),
+    "thread/revert": () => {
+      if (options.reject) {
+        return { __jsonRpcError: { code: -32600, message: "Rewind failed" } };
+      }
+      turns.pop();
+      if (options.loseResponse) {
+        return { __jsonRpcError: { code: -32603, message: "Unknown outcome" } };
+      }
+      return { thread: { id: "thread-1" } };
     },
-    ...(fail
-      ? {
-          "thread/rollback": () => ({ __jsonRpcError: { code: -32000, message: "Rewind failed" } }),
-        }
-      : {}),
   });
   const session = new CodexAppServerAgentSession(
     { provider: "codex", cwd: tmpdir(), model: "gpt-5.4", modeId: "full-access" },
@@ -117,7 +118,7 @@ async function setupRewind(fail = false) {
   const events: AgentStreamEvent[] = [];
   session.subscribe((event) => events.push(event));
   await session.connect();
-  return { session, events, records };
+  return { session, events, records, turns };
 }
 
 test("rewind removes only questions outside the remaining history, including after resume", async () => {
@@ -166,13 +167,48 @@ test("rewind removes only questions outside the remaining history, including aft
   }
 });
 
+test("a lost rewind response rechecks pending questions when the thread reopens", async () => {
+  const { session, turns } = await setupRewind({ loseResponse: true });
+  let handle;
+  try {
+    await expect(session.revertConversation({ messageId: "rewind-here" })).rejects.toThrow(
+      "Unknown outcome",
+    );
+    expect(session.getPendingPermissions()).toEqual([]);
+    handle = session.describePersistence();
+  } finally {
+    await session.close();
+  }
+  const server = createFakeCodexAppServer({
+    ...fakeCodexThreadHistory({ "thread-1": { historyMode: "paginated", turns } }),
+  });
+  const resumed = new CodexAppServerAgentSession(
+    { provider: "codex", cwd: tmpdir(), model: "gpt-5.4", modeId: "full-access" },
+    handle,
+    createTestLogger(),
+    async () => {
+      return server.child;
+    },
+  );
+  try {
+    await resumed.connect();
+    expect(
+      resumed.getPendingPermissions().map((request) => {
+        return request.id;
+      }),
+    ).toEqual(["permission-earlier-pending"]);
+    expect(resumed.describePersistence()?.metadata.rewindNeedsHistory).toBeUndefined();
+  } finally {
+    await resumed.close();
+  }
+});
+
 test("failed rewind preserves question state", async () => {
-  const { session, events } = await setupRewind(true);
+  const { session, events } = await setupRewind({ reject: true });
   try {
     const before = session.describePersistence();
     const rewind = session.revertConversation({ messageId: "rewind-here" });
     await expect(rewind).rejects.toThrow("Rewind failed");
-    // The fork was never adopted, so the conversation is known to be unchanged.
     await expect(rewind).rejects.toBeInstanceOf(RewindNotAppliedError);
     expect(session.describePersistence()).toEqual(before);
     expect(session.getPendingPermissions().map((p) => p.id)).toEqual([
@@ -221,7 +257,7 @@ test("manager publishes and saves the provider state after rewind", async () => 
   });
   try {
     await manager.rewind(agent.id, "rewind-here", "conversation");
-    expect(session.describePersistence().sessionId).toBe("forked-thread");
+    expect(session.describePersistence().sessionId).toBe("thread-1");
     expect(
       (await manager.fetchTimeline(agent.id, { limit: 0 })).rows.flatMap((row) =>
         row.item.type === "user_message" ? [row.item.text] : [],
@@ -230,7 +266,7 @@ test("manager publishes and saves the provider state after rewind", async () => 
     const snapshot = manager.getAgent(agent.id)!;
     expect(Array.from(snapshot.pendingPermissions.keys())).toEqual(["permission-earlier-pending"]);
     expect(snapshot.persistence).toEqual(session.describePersistence());
-    expect(snapshot.persistence?.sessionId).toBe("forked-thread");
+    expect(snapshot.persistence?.sessionId).toBe("thread-1");
   } finally {
     await manager.closeAgent(agent.id);
   }

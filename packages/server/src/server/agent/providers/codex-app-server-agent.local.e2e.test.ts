@@ -423,6 +423,66 @@ describe("Codex app-server provider (local e2e)", () => {
   );
 
   test.runIf(isCodexInstalled())(
+    "rewinds in the original Codex thread and resumes only the corrected conversation",
+    async () => {
+      const cwd = mkdtempSync(path.join(os.tmpdir(), "codex-rewind-"));
+      const codexHome = path.join(cwd, "codex-home");
+      mkdirSync(codexHome);
+      const server = await startMockResponsesServer([]);
+      const logger = createTestLogger();
+      const storage = new AgentStorage(path.join(cwd, "agents"), logger);
+      const manager = new AgentManager({
+        clients: { codex: new CodexAppServerAgentClient(logger) },
+        registry: storage,
+        logger,
+      });
+      let agentId: string | undefined;
+      try {
+        writeMockCodexConfig(codexHome, server.url);
+        vi.stubEnv("CODEX_HOME", codexHome);
+        const agent = await manager.createAgent(
+          { provider: "codex", cwd, modeId: "auto", model: "mock-model" },
+          undefined,
+          { workspaceId: undefined },
+        );
+        agentId = agent.id;
+        await manager.runAgent(agentId, "retained prompt");
+        await manager.runAgent(agentId, "withdrawn prompt");
+        const threadId = manager.getAgent(agentId)?.persistence?.sessionId;
+        expect(threadId).toEqual(expect.any(String));
+        const target = (await manager.getTimeline(agentId)).findLast((item) => {
+          return item.type === "user_message";
+        });
+        if (target?.type !== "user_message" || !target.messageId) {
+          throw new Error("Missing Codex prompt");
+        }
+        await manager.rewind(agentId, target.messageId, "conversation");
+        await manager.runAgent(agentId, "corrected prompt");
+        const reopened = await manager.reloadAgentSession(agentId);
+        expect(reopened.persistence?.sessionId).toBe(threadId);
+        await manager.runAgent(agentId, "continue after reload");
+        const request = server.requestBodies.at(-1);
+        expect(request).toContain("retained prompt");
+        expect(request).toContain("corrected prompt");
+        expect(request).not.toContain("withdrawn prompt");
+        await storage.flush();
+        const record = await storage.get(agentId);
+        expect(record?.persistence?.sessionId).toBe(threadId);
+        expect(record?.previousSessions).toBeUndefined();
+      } finally {
+        if (agentId && manager.getAgent(agentId)) {
+          await manager.closeAgent(agentId);
+        }
+        await storage.flush();
+        vi.unstubAllEnvs();
+        await server.close();
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+    30_000,
+  );
+
+  test.runIf(isCodexInstalled())(
     "reopens an agent that was never prompted without resuming its unsaved thread",
     async () => {
       const cwd = mkdtempSync(path.join(os.tmpdir(), "codex-unprompted-cwd-"));
