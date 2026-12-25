@@ -1364,9 +1364,7 @@ export const en = {
     conversations: {
       title: "Conversations",
       activityTitle: "Activity",
-      filterTrigger: "Filter conversations",
-      byProject: "By project",
-      activity: "Activity",
+      filterTrigger: "Toggle activity view",
     },
     view: {
       failed: "Sidebar view failed to load.",

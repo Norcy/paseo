@@ -1345,9 +1345,7 @@ export const zhCN: TranslationResources = {
     conversations: {
       title: "对话",
       activityTitle: "活动",
-      filterTrigger: "筛选对话",
-      byProject: "按项目",
-      activity: "活动",
+      filterTrigger: "切换活动视图",
     },
     view: {
       failed: "无法加载侧边栏视图。",

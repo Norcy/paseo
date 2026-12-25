@@ -1,9 +1,7 @@
 import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { useToast } from "@/contexts/toast-context";
 import { prepareProjectConversation } from "@/projects/prepare-project-conversation";
-import Activity from "lucide-react-native/icons/activity";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
-import Folder from "lucide-react-native/icons/folder";
 import ListFilter from "lucide-react-native/icons/list-filter";
 import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
 import MessageCircle from "lucide-react-native/icons/message-circle";
@@ -22,19 +20,13 @@ import {
   useSidebarWorkspacesList,
   type SidebarProjectEntry,
 } from "@/hooks/use-sidebar-workspaces-list";
-import { ScrollView, Text, View } from "react-native";
+import { ScrollView, Text, View, type PressableStateCallbackType } from "react-native";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useTranslation } from "react-i18next";
 import { StyleSheet } from "react-native-unistyles";
 import { DensityIcon } from "@/components/ui/density-icon";
 import { ConversationMenu } from "@/components/conversation-menu";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import type { MenuTriggerState } from "@/components/ui/menu";
+import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import {
   navigateToWorkspace,
   useActiveWorkspaceSelection,
@@ -46,11 +38,6 @@ import {
   selectActivityConversations,
 } from "./mobile-conversation-activity";
 
-type ConversationListViewMode = "project" | "activity";
-
-const byProjectIcon = <DensityIcon icon={Folder} size="xs" color="foregroundMuted" />;
-const activityIcon = <DensityIcon icon={Activity} size="xs" color="foregroundMuted" />;
-
 interface ConversationGroup {
   project: SidebarProjectEntry;
   entries: Agent[];
@@ -58,7 +45,24 @@ interface ConversationGroup {
 
 export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
   const { t } = useTranslation();
-  const [viewMode, setViewMode] = useState<ConversationListViewMode>("project");
+  const [activityOnly, setActivityOnly] = useState(false);
+  const toggleActivity = useCallback(() => {
+    setActivityOnly((prev) => {
+      return !prev;
+    });
+  }, []);
+  const toggleStyle = useCallback(
+    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => {
+      if (hovered && !pressed) {
+        return [styles.filterTrigger, styles.filterTriggerActive];
+      }
+      return styles.filterTrigger;
+    },
+    [],
+  );
+  const toggleAccessibilityState = useMemo(() => {
+    return { selected: activityOnly };
+  }, [activityOnly]);
   const selection = useActiveWorkspaceSelection();
   const activeAgentId = useSessionStore((state) => {
     if (!selection) {
@@ -107,7 +111,7 @@ export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
     });
   }, [agentLastActivity, projects, sessions]);
   const activityEntries = useMemo(() => {
-    if (viewMode !== "activity") {
+    if (!activityOnly) {
       return [];
     }
     const entries = groups.flatMap((group) => {
@@ -121,16 +125,15 @@ export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
       },
       now: Date.now(),
     });
-  }, [agentLastActivity, groups, sessions, viewMode]);
+  }, [activityOnly, agentLastActivity, groups, sessions]);
   const emptyLabel = t("sidebar.empty.noConversations", "No conversations yet");
   const newLabel = t("sidebar.actions.newConversation", "New conversation");
-  const headerTitle =
-    viewMode === "activity"
-      ? t("sidebar.conversations.activityTitle")
-      : t("sidebar.conversations.title");
+  const headerTitle = activityOnly
+    ? t("sidebar.conversations.activityTitle")
+    : t("sidebar.conversations.title");
 
   let listContent: ReactNode;
-  if (viewMode === "activity") {
+  if (activityOnly) {
     if (activityEntries.length === 0) {
       listContent = <Text style={styles.empty}>{emptyLabel}</Text>;
     } else {
@@ -182,79 +185,31 @@ export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
     <View style={styles.container}>
       <View style={styles.header}>
         <SidebarSectionHeader title={headerTitle} testID="conversation-list-header">
-          <ConversationViewMenu viewMode={viewMode} onSelect={setViewMode} />
+          <PressHighlight
+            onPress={toggleActivity}
+            style={toggleStyle}
+            highlightStyle={styles.filterTriggerActive}
+            accessibilityRole="button"
+            accessibilityLabel={t("sidebar.conversations.filterTrigger")}
+            accessibilityState={toggleAccessibilityState}
+            testID="conversation-view-toggle"
+          >
+            {({ hovered }) => {
+              let color: "accent" | "foreground" | "foregroundMuted" = "foregroundMuted";
+              if (activityOnly) {
+                color = "accent";
+              } else if (hovered) {
+                color = "foreground";
+              }
+              return <DensityIcon icon={ListFilter} size="sm" color={color} />;
+            }}
+          </PressHighlight>
         </SidebarSectionHeader>
       </View>
       <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
         {listContent}
       </ScrollView>
     </View>
-  );
-}
-
-function ConversationViewMenu({
-  viewMode,
-  onSelect,
-}: {
-  viewMode: ConversationListViewMode;
-  onSelect: (mode: ConversationListViewMode) => void;
-}) {
-  const { t } = useTranslation();
-  const selectProject = useCallback(() => {
-    onSelect("project");
-  }, [onSelect]);
-  const selectActivity = useCallback(() => {
-    onSelect("activity");
-  }, [onSelect]);
-  const triggerStyle = useCallback(({ hovered, open }: MenuTriggerState) => {
-    if (hovered || open) {
-      return [styles.filterTrigger, styles.filterTriggerActive];
-    }
-    return styles.filterTrigger;
-  }, []);
-
-  return (
-    <DropdownMenu compactMode="sheet">
-      <DropdownMenuTrigger
-        style={triggerStyle}
-        accessibilityRole="button"
-        accessibilityLabel={t("sidebar.conversations.filterTrigger")}
-        testID="conversation-view-menu-trigger"
-      >
-        {({ hovered, open }) => {
-          let color: "accent" | "foreground" | "foregroundMuted" = "foregroundMuted";
-          if (viewMode === "activity") {
-            color = "accent";
-          } else if (hovered || open) {
-            color = "foreground";
-          }
-          return <DensityIcon icon={ListFilter} size="sm" color={color} />;
-        }}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="end"
-        width={180}
-        sheetTitle={t("sidebar.conversations.filterTrigger")}
-        testID="conversation-view-menu-content"
-      >
-        <DropdownMenuItem
-          leading={byProjectIcon}
-          selected={viewMode === "project"}
-          onSelect={selectProject}
-          testID="conversation-view-option-project"
-        >
-          {t("sidebar.conversations.byProject")}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          leading={activityIcon}
-          selected={viewMode === "activity"}
-          onSelect={selectActivity}
-          testID="conversation-view-option-activity"
-        >
-          {t("sidebar.conversations.activity")}
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
   );
 }
 
