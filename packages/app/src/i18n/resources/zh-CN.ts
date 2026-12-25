@@ -1342,6 +1342,13 @@ export const zhCN: TranslationResources = {
     },
   },
   sidebar: {
+    conversations: {
+      title: "对话",
+      activityTitle: "活动",
+      filterTrigger: "筛选对话",
+      byProject: "按项目",
+      activity: "活动",
+    },
     view: {
       failed: "无法加载侧边栏视图。",
       useDefault: "使用默认视图",

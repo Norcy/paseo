@@ -1321,6 +1321,7 @@ export const ar: TranslationResources = {
     },
   },
   sidebar: {
+    conversations: en.sidebar.conversations,
     view: {
       failed: "تعذر تحميل عرض الشريط الجانبي.",
       useDefault: "استخدام العرض الافتراضي",

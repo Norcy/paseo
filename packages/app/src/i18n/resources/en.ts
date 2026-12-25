@@ -1361,6 +1361,13 @@ export const en = {
     },
   },
   sidebar: {
+    conversations: {
+      title: "Conversations",
+      activityTitle: "Activity",
+      filterTrigger: "Filter conversations",
+      byProject: "By project",
+      activity: "Activity",
+    },
     view: {
       failed: "Sidebar view failed to load.",
       useDefault: "Use default view",

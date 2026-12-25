@@ -1358,6 +1358,7 @@ export const es: TranslationResources = {
     },
   },
   sidebar: {
+    conversations: en.sidebar.conversations,
     view: {
       failed: "No se pudo cargar la vista de la barra lateral.",
       useDefault: "Usar vista predeterminada",

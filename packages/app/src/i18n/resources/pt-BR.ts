@@ -1348,6 +1348,7 @@ export const ptBR: TranslationResources = {
     },
   },
   sidebar: {
+    conversations: en.sidebar.conversations,
     view: {
       failed: "Não foi possível carregar a visualização da barra lateral.",
       useDefault: "Usar visualização padrão",

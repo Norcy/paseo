@@ -1340,6 +1340,7 @@ export const ru: TranslationResources = {
     },
   },
   sidebar: {
+    conversations: en.sidebar.conversations,
     view: {
       failed: "Не удалось загрузить вид боковой панели.",
       useDefault: "Использовать стандартный вид",

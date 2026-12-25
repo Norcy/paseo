@@ -1350,6 +1350,7 @@ export const fr: TranslationResources = {
     },
   },
   sidebar: {
+    conversations: en.sidebar.conversations,
     view: {
       failed: "Impossible de charger la vue de la barre latérale.",
       useDefault: "Utiliser la vue par défaut",
