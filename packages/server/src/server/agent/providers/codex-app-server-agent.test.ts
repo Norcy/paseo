@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { formatSystemNotificationPrompt } from "../agent-messages/index.js";
 import { CodexInstructionSnapshot } from "./codex/instruction-snapshot.js";
 
 import type {
@@ -119,10 +120,7 @@ interface CollaborationModeRecord {
 }
 
 interface CodexSessionTestAccess {
-  codexUserMessageTurns(): {
-    resolve(messageId: string): { index: number; turnId: string | null } | null;
-    count(): number;
-  };
+  userMessageTurns: Map<string, { turnId: string | null }>;
   ensureThreadLoaded(): Promise<void>;
   handleToolApprovalRequest(params: unknown): Promise<unknown>;
   handleNotification(method: string, params: unknown): Promise<void>;
@@ -1161,16 +1159,6 @@ function markdownImageSource(markdown: string): string {
 
 function latestBackgroundWork(events: AgentStreamEvent[]) {
   return events.findLast((event) => event.type === "background_work");
-}
-
-function hasBackgroundListRequest(appServer: FakeCodexAppServer, threadId: string) {
-  return appServer
-    .requests()
-    .some(
-      (request) =>
-        request.method === "thread/backgroundTerminals/list" &&
-        (request.params as { threadId: string }).threadId === threadId,
-    );
 }
 
 function emitCodexUserMessage(
@@ -3569,7 +3557,7 @@ describe("Codex app-server provider", () => {
     }
   });
 
-  test("rewinds an agent reopened without reading its Codex history", async () => {
+  test("rewinds a reopened agent whose Codex history includes a scheduled task", async () => {
     const firstTurn = {
       id: "turn-1",
       items: [codexUserItem("user-1", "First"), codexAgentItem("First answer.")],
@@ -3577,9 +3565,12 @@ describe("Codex app-server provider", () => {
     const codex = createReopenableCodexAgent({
       "saved-thread": [
         firstTurn,
+        {
+          id: "scheduled",
+          items: [codexUserItem("schedule", formatSystemNotificationPrompt("Check status"))],
+        },
         { id: "turn-2", items: [codexUserItem("user-2", "Second"), codexAgentItem("Second.")] },
       ],
-      "forked-thread": [firstTurn],
     });
     try {
       await codex.loadCloseAndReopen();
@@ -3587,11 +3578,12 @@ describe("Codex app-server provider", () => {
       await codex.manager.rewind(codex.agentId, "user-2", "conversation");
 
       expect(codex.latestAppServer().recordedRollbacks).toEqual([
-        { threadId: "forked-thread", numTurns: 1 },
+        { threadId: "saved-thread", numTurns: 1 },
       ]);
       expect(await codex.manager.getTimeline(codex.agentId)).toEqual([
         expect.objectContaining({ type: "user_message", messageId: "user-1", text: "First" }),
         expect.objectContaining({ type: "assistant_message", text: "First answer." }),
+        expect.objectContaining({ type: "tool_call", name: "heartbeat" }),
       ]);
     } finally {
       await codex.close();
@@ -3864,48 +3856,11 @@ describe("Codex app-server provider", () => {
     appServer.assertNoErrors();
   });
 
-  test("rewinds the conversation to a freshly emitted Codex user message id", async () => {
-    const appServer = createFakeCodexAppServer();
-    const session = new CodexAppServerAgentSession(
-      createConfig({ cwd: "/workspace/project" }),
-      null,
-      createTestLogger(),
-      async () => appServer.child,
-    );
-
-    await session.startTurn("remember first");
-    emitCodexUserMessage(appServer, { id: "codex-first", text: "remember first" });
-    appServer.completeTurn();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await session.startTurn("remember second");
-    emitCodexUserMessage(appServer, { id: "codex-second", text: "remember second" });
-    appServer.completeTurn();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await new Promise<void>((resolve) => setImmediate(resolve));
-
-    await session.revertConversation({ messageId: "codex-first" });
-
-    expect(appServer.recordedRollbacks).toEqual([{ threadId: "forked-thread", numTurns: 2 }]);
-    await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-      sessionId: "forked-thread",
-    });
-    appServer.assertNoErrors();
-    await session.close();
-  });
-
-  test("rewinds a legacy conversation with a bounded fork on Codex without thread/rollback", async () => {
+  test("rewinds a fresh Codex message on a server without instruction injection", async () => {
     const appServer = createFakeCodexAppServer({
-      initialize: () => ({ userAgent: "paseo/0.159.0 (Ubuntu 26.4.0; x86_64) (paseo; 0)" }),
-      "thread/read": () => ({
-        thread: { id: "thread-1", historyMode: "legacy", turns: [] },
-      }),
-      "thread/rollback": () => ({
-        __jsonRpcError: {
-          code: -32600,
-          message: "Invalid request: unknown variant `thread/rollback`",
-        },
-      }),
+      initialize: () => {
+        return { userAgent: "codex/0.120.0" };
+      },
     });
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
@@ -3915,6 +3870,7 @@ describe("Codex app-server provider", () => {
     );
 
     await session.startTurn("remember first");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-first" });
     emitCodexUserMessage(appServer, {
       id: "codex-first",
       text: "remember first",
@@ -3924,6 +3880,7 @@ describe("Codex app-server provider", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     await new Promise<void>((resolve) => setImmediate(resolve));
     await session.startTurn("remember second");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-second" });
     emitCodexUserMessage(appServer, {
       id: "codex-second",
       text: "remember second",
@@ -3933,43 +3890,142 @@ describe("Codex app-server provider", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     await new Promise<void>((resolve) => setImmediate(resolve));
 
-    await session.revertConversation({ messageId: "codex-second" });
+    await session.revertConversation({ messageId: "codex-first" });
 
-    const forkRequests = appServer
-      .requests()
-      .filter((request) => request.method === "thread/fork")
-      .map((request) => request.params);
-    expect(forkRequests).toEqual([
-      {
-        threadId: "thread-1",
-        beforeTurnId: "turn-second",
-        cwd: "/workspace/project",
-        model: "gpt-5.4",
-        serviceTier: null,
-        excludeTurns: true,
-        persistExtendedHistory: true,
-      },
-    ]);
-    expect(appServer.recordedRollbacks).toEqual([]);
+    expect(appServer.recordedRollbacks).toEqual([{ threadId: "thread-1", numTurns: 2 }]);
+    await session.startTurn("corrected first");
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-      sessionId: "forked-thread",
+      sessionId: "thread-1",
     });
     appServer.assertNoErrors();
     await session.close();
   });
 
-  test("a steered prompt's rewind reports the native turn the fork removed, and the timeline keeps what Codex kept", async () => {
+  test.each([
+    { mode: "legacy", code: -32601, message: "Unknown method", expected: "legacy" },
+    { mode: "paginated", code: -32601, message: "Unknown method", expected: "Update Codex" },
+    {
+      mode: "paginated",
+      code: -32600,
+      message: "Invalid request: unknown variant `thread/revert`",
+      expected: "Update Codex",
+    },
+  ] as const)(
+    "refuses unsupported $mode rewinds without forking ($code)",
+    async ({ mode, code, message, expected }) => {
+      const appServer = createFakeCodexAppServer({
+        initialize: () => {
+          return { userAgent: "paseo/0.159.0" };
+        },
+        ...fakeCodexThreadHistory({
+          "thread-1": {
+            historyMode: mode,
+            turns: [{ id: "turn-1", items: [codexUserItem("first", "First")] }],
+          },
+        }),
+        "thread/revert": () => {
+          return { __jsonRpcError: { code, message } };
+        },
+      });
+      const session = new CodexAppServerAgentSession(
+        createConfig(),
+        { sessionId: "thread-1" },
+        createTestLogger(),
+        async () => {
+          return appServer.child;
+        },
+      );
+      try {
+        const rewind = session.revertConversation({ messageId: "first" });
+        await expect(rewind).rejects.toMatchObject({
+          name: "RewindNotAppliedError",
+          message: expect.stringContaining(expected),
+        });
+        expect(appServer.requests()).not.toContainEqual(
+          expect.objectContaining({ method: "thread/fork" }),
+        );
+        expect(session.describePersistence()?.sessionId).toBe("thread-1");
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test.each([true, false])(
+    "rewind distinguishes a lost response from a failed history read (confirmed: %s)",
+    async (confirmed) => {
+      let reverted = false;
+      const history = fakeCodexThreadHistory({
+        "thread-1": {
+          historyMode: "paginated",
+          turns: [{ id: "turn-1", items: [codexUserItem("first", "First")] }],
+        },
+      });
+      const appServer = createFakeCodexAppServer({
+        ...history,
+        "thread/revert": () => {
+          reverted = true;
+          if (!confirmed) {
+            return { __jsonRpcError: { code: -32603, message: "Unknown outcome" } };
+          }
+          return { thread: { id: "thread-1" } };
+        },
+        "thread/items/list": (params) => {
+          if (reverted) {
+            return { __jsonRpcError: { code: -32603, message: "History unavailable" } };
+          }
+          return history["thread/items/list"]!(params);
+        },
+      });
+      const session = new CodexAppServerAgentSession(
+        createConfig(),
+        { sessionId: "thread-1" },
+        createTestLogger(),
+        async () => {
+          return appServer.child;
+        },
+      );
+      try {
+        const result = session.revertConversation({ messageId: "first" });
+        if (confirmed) {
+          await expect(result).rejects.toMatchObject({
+            name: "RewindAppliedError",
+            cut: { kind: "at_target" },
+          });
+        } else {
+          await expect(result).rejects.toMatchObject({
+            name: "CodexAppServerRpcError",
+            code: -32603,
+          });
+        }
+        expect(
+          appServer.requests().filter((request) => {
+            return request.method === "thread/revert";
+          }),
+        ).toHaveLength(1);
+        const handle = session.describePersistence()!;
+        expect(handle.sessionId).toBe("thread-1");
+        expect(handle.metadata.paseoInstructionReceipt).toBeUndefined();
+        expect(handle.metadata.rewindNeedsHistory).toBe(true);
+        appServer.assertNoErrors();
+      } finally {
+        await session.close();
+      }
+    },
+  );
+
+  test("a steered prompt's rewind removes the same native turn in Codex and Paseo", async () => {
     const appServer = createFakeCodexAppServer({
-      initialize: () => ({ userAgent: "paseo/0.159.0 (Ubuntu 26.4.0; x86_64) (paseo; 0)" }),
-      "thread/read": () => ({
-        thread: { id: "thread-1", historyMode: "legacy", turns: [] },
-      }),
-      "thread/rollback": () => ({
-        __jsonRpcError: {
-          code: -32600,
-          message: "Invalid request: unknown variant `thread/rollback`",
+      ...fakeCodexThreadHistory({
+        "thread-1": {
+          historyMode: "paginated",
+          turns: [{ id: "turn-zero", items: [codexUserItem("codex-zero", "remember zero")] }],
         },
       }),
+      "thread/revert": () => {
+        return { thread: { id: "thread-1" } };
+      },
     });
     const session = new CodexAppServerAgentSession(
       createConfig({ cwd: "/workspace/project" }),
@@ -3979,6 +4035,7 @@ describe("Codex app-server provider", () => {
     );
 
     await session.startTurn("remember zero");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-zero" });
     emitCodexUserMessage(appServer, {
       id: "codex-zero",
       text: "remember zero",
@@ -3988,6 +4045,7 @@ describe("Codex app-server provider", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     await new Promise<void>((resolve) => setImmediate(resolve));
     await session.startTurn("remember first");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-first" });
     emitCodexUserMessage(appServer, {
       id: "codex-first",
       text: "remember first",
@@ -4008,7 +4066,9 @@ describe("Codex app-server provider", () => {
     expect(
       appServer
         .requests()
-        .filter((request) => request.method === "thread/fork")
+        .filter((request) => {
+          return request.method === "thread/revert";
+        })
         .map((request) => (request.params as { beforeTurnId?: string }).beforeTurnId),
     ).toEqual(["turn-first"]);
     expect(cut).toEqual({ kind: "after", retainedMessageId: "codex-zero" });
@@ -4045,14 +4105,12 @@ describe("Codex app-server provider", () => {
     let live = true;
     const appServer = createFakeCodexAppServer({
       initialize: () => ({ userAgent: "paseo/0.159.0 (Ubuntu 26.4.0; x86_64) (paseo; 0)" }),
-      "thread/read": () => ({ thread: { id: "thread-1", historyMode: "legacy", turns: [] } }),
-      "thread/backgroundTerminals/list": (params) => {
-        const threadId = (params as { threadId: string }).threadId;
-        if (threadId === "thread-1" && live)
-          return { data: [{ processId: "12", command: "sleep 180" }], nextCursor: null };
-        if (threadId === "forked-thread")
-          return { data: [{ processId: "12", command: "sleep 99" }], nextCursor: null };
-        return { data: [], nextCursor: null };
+      ...fakeCodexThreadHistory({ "thread-1": { historyMode: "paginated", turns: [] } }),
+      "thread/revert": () => {
+        return { thread: { id: "thread-1" } };
+      },
+      "thread/backgroundTerminals/list": () => {
+        return { data: live ? [{ processId: "12", command: "sleep 180" }] : [], nextCursor: null };
       },
       "thread/backgroundTerminals/terminate": (params) => {
         expect(params).toMatchObject({ threadId: "thread-1", processId: "12" });
@@ -4070,6 +4128,7 @@ describe("Codex app-server provider", () => {
     session.subscribe((event) => events.push(event));
     try {
       await session.startTurn("first");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "turn-first" });
       emitCodexUserMessage(appServer, { id: "first", text: "first", turnId: "turn-first" });
       appServer.completeTurn();
       await vi.waitFor(() =>
@@ -4079,37 +4138,21 @@ describe("Codex app-server provider", () => {
       );
       await new Promise<void>((resolve) => setImmediate(resolve));
       await session.startTurn("second");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "turn-second" });
       emitCodexUserMessage(appServer, { id: "second", text: "second", turnId: "turn-second" });
       appServer.completeTurn();
       await new Promise<void>((resolve) => setImmediate(resolve));
       await new Promise<void>((resolve) => setImmediate(resolve));
       await session.revertConversation({ messageId: "second" });
       await session.startTurn("continue");
-      appServer.startsTerminalCommand({
-        threadId: "forked-thread",
-        turnId: "turn-next",
-        itemId: "new",
-        processId: "12",
-        command: "sleep 99",
-      });
-      await vi.waitFor(() =>
-        expect(hasBackgroundListRequest(appServer, "forked-thread")).toBe(true),
-      );
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(latestBackgroundWork(events)).toMatchObject({ items: [{ command: "sleep 180" }] });
-      appServer.completeTurn({ threadId: "forked-thread" });
-      await vi.waitFor(() =>
-        expect(latestBackgroundWork(events)).toMatchObject({
-          items: [{ command: "sleep 180" }, { command: "sleep 99" }],
-        }),
-      );
+      const completed = waitForNextEvent(session, "turn_completed");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "turn-next" });
+      appServer.completeTurn();
+      await completed;
       const items = latestBackgroundWork(events)?.items;
-      expect(items).toHaveLength(2);
-      expect(items![0].id).not.toBe(items![1].id);
+      expect(items).toMatchObject([{ command: "sleep 180" }]);
       await session.stopBackgroundWork(items![0].id);
-      expect(latestBackgroundWork(events)).toMatchObject({
-        items: [{ command: "sleep 99" }],
-      });
+      expect(latestBackgroundWork(events)?.items).toEqual([]);
     } finally {
       await session.close();
     }
@@ -4119,10 +4162,9 @@ describe("Codex app-server provider", () => {
     const appServer = createFakeCodexAppServer({
       ...fakeCodexThreadHistory({
         "thread-1": { historyMode: "paginated", turns: [] },
-        "forked-thread": { historyMode: "paginated", turns: [] },
       }),
-      "thread/rollback": () => {
-        throw new Error("paginated threads do not support thread/rollback");
+      "thread/revert": () => {
+        return { thread: { id: "thread-1" } };
       },
     });
     const session = new CodexAppServerAgentSession(
@@ -4133,6 +4175,7 @@ describe("Codex app-server provider", () => {
     );
 
     await session.startTurn("remember first");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-first" });
     emitCodexUserMessage(appServer, {
       id: "codex-first",
       text: "remember first",
@@ -4142,6 +4185,7 @@ describe("Codex app-server provider", () => {
     await new Promise<void>((resolve) => setImmediate(resolve));
     await new Promise<void>((resolve) => setImmediate(resolve));
     await session.startTurn("remember second");
+    appServer.startsTurn({ threadId: "thread-1", turnId: "turn-second" });
     emitCodexUserMessage(appServer, {
       id: "codex-second",
       text: "remember second",
@@ -4153,40 +4197,35 @@ describe("Codex app-server provider", () => {
 
     await session.revertConversation({ messageId: "codex-first" });
 
-    const forkRequests = appServer
-      .requests()
-      .filter((request) => request.method === "thread/fork")
-      .map((request) => request.params);
-    expect(forkRequests).toEqual([
-      {
-        threadId: "thread-1",
-        beforeTurnId: "turn-first",
-        cwd: "/workspace/project",
-        model: "gpt-5.4",
-        serviceTier: null,
-        excludeTurns: true,
-        persistExtendedHistory: true,
-      },
-    ]);
+    expect(appServer.requests()).toContainEqual(
+      expect.objectContaining({
+        method: "thread/revert",
+        params: { threadId: "thread-1", beforeTurnId: "turn-first" },
+      }),
+    );
+    expect(appServer.requests()).not.toContainEqual(
+      expect.objectContaining({ method: "thread/fork" }),
+    );
+    await expect(session.revertConversation({ messageId: "codex-first" })).rejects.toThrow(
+      "could not find user message",
+    );
     expect(appServer.recordedRollbacks).toEqual([]);
     await expect(session.getRuntimeInfo()).resolves.toMatchObject({
-      sessionId: "forked-thread",
+      sessionId: "thread-1",
     });
     appServer.assertNoErrors();
     await session.close();
   });
 
   test.each(["legacy", "paginated"] as const)(
-    "rewinds a %s thread onto a fork that keeps the custom provider and runtime MCP servers",
+    "continues a rewound %s thread with the custom provider and current instructions",
     async (historyMode) => {
-      const appServer = createFakeCodexAppServer(
-        historyMode === "paginated"
-          ? fakeCodexThreadHistory({
-              "thread-1": { historyMode: "paginated", turns: [] },
-              "forked-thread": { historyMode: "paginated", turns: [] },
-            })
-          : undefined,
-      );
+      const appServer = createFakeCodexAppServer({
+        ...fakeCodexThreadHistory({ "thread-1": { historyMode, turns: [] } }),
+        "thread/revert": () => {
+          return { thread: { id: "thread-1" } };
+        },
+      });
       const customCodexConfig = {
         model_provider: "codex-custom",
         model_providers: {
@@ -4216,6 +4255,7 @@ describe("Codex app-server provider", () => {
       );
 
       await session.startTurn("remember first");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "turn-first" });
       emitCodexUserMessage(appServer, {
         id: "codex-first",
         text: "remember first",
@@ -4225,6 +4265,7 @@ describe("Codex app-server provider", () => {
       await new Promise<void>((resolve) => setImmediate(resolve));
       await new Promise<void>((resolve) => setImmediate(resolve));
       await session.startTurn("remember second");
+      appServer.startsTurn({ threadId: "thread-1", turnId: "turn-second" });
       emitCodexUserMessage(appServer, {
         id: "codex-second",
         text: "remember second",
@@ -4236,37 +4277,33 @@ describe("Codex app-server provider", () => {
 
       await session.revertConversation({ messageId: "codex-first" });
 
-      const forkRequest = appServer.requests().find((request) => request.method === "thread/fork");
-      expect(forkRequest?.params).toMatchObject({
-        developerInstructions: "Agent instructions\n\nDaemon instructions\n\nPlugin instructions",
+      await session.startTurn("corrected");
+      const requests = appServer.requests();
+      expect(requests).not.toContainEqual(expect.objectContaining({ method: "thread/fork" }));
+      expect(
+        requests.findLast((r) => {
+          return r.method === "turn/start";
+        })?.params,
+      ).toMatchObject({ threadId: "thread-1" });
+      const snapshot = requests.findLast((r) => {
+        return r.method === "thread/inject_items";
       });
-      const rewindRequests = appServer
-        .requests()
-        .filter((request) =>
-          ["thread/fork", "thread/rollback", "thread/inject_items"].includes(
-            String(request.method),
-          ),
-        );
-      expect(rewindRequests.map((request) => request.method)).toEqual(
-        historyMode === "legacy"
-          ? ["thread/fork", "thread/rollback", "thread/inject_items"]
-          : ["thread/fork", "thread/inject_items"],
-      );
-      expect(rewindRequests.at(-1)?.params).toMatchObject({ threadId: "forked-thread" });
-      expect(JSON.stringify(rewindRequests.at(-1)?.params)).toContain("Plugin instructions");
-      const forkConfigs = appServer
-        .requests()
-        .filter((request) => request.method === "thread/fork")
-        .map((request) => (request.params as { config?: unknown }).config);
-      expect(forkConfigs).toEqual([
-        expect.objectContaining({
+      expect(snapshot?.params).toMatchObject({ threadId: "thread-1" });
+      expect(JSON.stringify(snapshot?.params)).toContain("Plugin instructions");
+      expect(
+        requests.findLast((r) => {
+          return r.method === "thread/resume";
+        })?.params,
+      ).toMatchObject({
+        threadId: "thread-1",
+        config: {
           ...customCodexConfig,
           "mcp_servers.paseo": expect.objectContaining({
             url: "http://127.0.0.1:6767/mcp/agents?callerAgentId=agent-1",
           }),
-        }),
-      ]);
-      expect(forkConfigs[0]).not.toHaveProperty("mcp_servers");
+        },
+      });
+      appServer.completeTurn();
       appServer.assertNoErrors();
       await session.close();
     },
@@ -7352,10 +7389,9 @@ describe("Codex app-server provider", () => {
 
     await Array.fromAsync(session.streamHistory());
 
-    expect(asInternals(session).codexUserMessageTurns().resolve("message-history")).toEqual({
-      index: 0,
-      turnId: "native-turn-1",
-    });
+    expect(asInternals(session).userMessageTurns.get("message-history")?.turnId).toBe(
+      "native-turn-1",
+    );
   });
 
   test("loads mixed legacy and MultiAgentV2 sub-agent history", async () => {

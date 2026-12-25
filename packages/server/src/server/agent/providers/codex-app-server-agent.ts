@@ -1,4 +1,5 @@
 import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
+import { projectAgentMessages } from "../agent-messages/index.js";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
@@ -51,7 +52,7 @@ import {
   type ProviderCatalog,
   type ProviderRefreshContext,
   type ConversationRewindCut,
-  type ConversationRewindResult,
+  RewindAppliedError,
   RewindNotAppliedError,
 } from "../agent-sdk-types.js";
 import { importSessionFromPersistence } from "../provider-session-import.js";
@@ -120,12 +121,13 @@ import {
   type CodexAppServerTraceContext,
 } from "./codex/app-server-transport.js";
 import { codexAppServerStartup } from "./codex/app-server-startup.js";
-import { type CodexUserMessageTurnIndex, revertCodexConversation } from "./codex/rewind.js";
+import { planCodexRewind } from "./codex/rewind.js";
 import {
   type CodexHistoryRow,
   type CodexHistoryStatus,
   CodexThreadHistoryTooLargeError,
   readCodexThreadHistory,
+  readCodexThreadHistoryMode,
 } from "./codex/thread-history.js";
 import {
   materializeProviderImage,
@@ -235,8 +237,7 @@ const CODEX_UNADVERTISED_FLEX_MIN_VERSION: readonly [number, number, number] = [
 // (and the /goal slash command) when the binary is too old.
 const CODEX_GOALS_MIN_VERSION: readonly [number, number, number] = [0, 128, 0];
 const CODEX_AUTO_REVIEW_MIN_VERSION: readonly [number, number, number] = [0, 115, 0];
-// Codex removed `thread/rollback` in 0.156.0, so rewinding a legacy thread there
-// has to fork before the target turn instead.
+// Codex 从 0.156.0 起移除了旧格式对话的原地回退接口。
 const CODEX_THREAD_ROLLBACK_REMOVED_VERSION: readonly [number, number, number] = [0, 156, 0];
 
 function parseCodexVersion(versionOutput: string): [number, number, number] | null {
@@ -2337,6 +2338,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   cwd: string | null;
   readLatestTurn?: boolean;
   requireCompleteHistory?: boolean;
+  forRewind?: boolean;
 }): Promise<CodexThreadHistoryProjection> {
   const timeline: PersistedTimelineEntry[] = [];
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
@@ -2355,7 +2357,11 @@ async function loadCodexThreadHistoryTimeline(params: {
       },
     );
   } catch (error) {
-    if (params.requireCompleteHistory || !(error instanceof CodexThreadHistoryTooLargeError)) {
+    if (
+      params.requireCompleteHistory ||
+      params.forRewind ||
+      !(error instanceof CodexThreadHistoryTooLargeError)
+    ) {
       throw error;
     }
     // The session stays usable; the row says why the history stops here.
@@ -3863,12 +3869,12 @@ export class CodexAppServerAgentSession implements AgentSession {
   private speedModels: CodexModel[] = [];
   private supportsUnadvertisedFlex = false;
   private planModeEnabled = false;
-  // History read by rewind or an archived resume, held until streamHistory consumes it.
+  // 归档对话只读历史，临时进程关闭后由 streamHistory 交给调用方。
   private stagedHistory: CodexThreadHistory | null = null;
   // Collects provider subagent events emitted while a thread history read rebuilds routes.
   private historySubagentEvents: AgentStreamEvent[] | null = null;
-  // A resumed thread's earlier turns and sub-agents are known only after reading its history.
-  private historyIndexed = true;
+  // 普通恢复只需重建消息索引。回退后还要核对先前保存的问题，不能向用户展示已撤回的提问。
+  private historyIndex: "ready" | "unread" | "rewound" = "ready";
   private pendingPermissions = new Map<string, AgentPermissionRequest>();
   private mcpElicitationPermissionIds = new Map<number, string>();
   private pendingPermissionHandlers = new Map<string, CodexPendingPermissionHandler>();
@@ -3918,9 +3924,10 @@ export class CodexAppServerAgentSession implements AgentSession {
   private warnedIncompleteEditToolCallIds = new Set<string>();
   private latestUsage: AgentUsage | undefined;
   private latestPlanResult: { callId: string; text: string; turnId: string | null } | null = null;
-  private readonly userMessageTurnIndexes = new Map<string, number>();
-  private readonly userMessageTurnIds: string[] = [];
-  private readonly userMessageProviderTurnIds = new Map<string, string>();
+  private readonly userMessageTurns = new Map<
+    string,
+    { messageId: string; turnId: string | null; isPrompt: boolean }
+  >();
   private pendingManualCompactionStarts = 0;
   private compactionTriggerByItemId = new Map<string, "auto" | "manual">();
   private pendingRootCompactionItemIds = new Set<string>();
@@ -3999,12 +4006,13 @@ export class CodexAppServerAgentSession implements AgentSession {
     this.providerOptions =
       validateProviderOptions("codex", CodexProviderOptionsSchema, config.providerOptions) ?? {};
     this.config = config;
+    const metadata = resumeHandle?.metadata ?? {};
     this.instructionSnapshot = new CodexInstructionSnapshot(
       composeAgentSystemPrompt(config),
-      resumeHandle?.metadata?.paseoInstructionReceipt,
+      metadata.paseoInstructionReceipt,
     );
     this.harnessEnvironment = deps.environment ?? buildCodexAppServerEnv();
-    this.asyncQuestions = new CodexAsyncQuestions(resumeHandle?.metadata?.asyncQuestions);
+    this.asyncQuestions = new CodexAsyncQuestions(metadata.asyncQuestions);
     this.codexHome = deps.codexHome ?? resolveCodexHomeDir(process.env);
     this.config.thinkingOptionId = normalizeCodexThinkingOptionId(this.config.thinkingOptionId);
     this.requestedServiceTier = readCodexServiceTier(this.providerOptions);
@@ -4013,7 +4021,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     if (this.resumeHandle?.sessionId) {
       this.currentThreadId = this.resumeHandle.sessionId;
       this.savedThreadId = this.resumeHandle.sessionId;
-      this.historyIndexed = false;
+      this.historyIndex = metadata.rewindNeedsHistory === true ? "rewound" : "unread";
       // Resuming can start a goal before the caller receives the session.
       if (this.initialResumePurpose === "interactive") this.startupEvents = [];
     }
@@ -4554,6 +4562,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // sub-agent routes. The caller owns the returned history; nothing retains it.
   private async readThreadHistory(
     client: CodexAppServerClientLike | null,
+    forRewind = false,
   ): Promise<CodexThreadHistory> {
     const threadId = this.savedCurrentThreadId();
     if (!client || !threadId) {
@@ -4561,6 +4570,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     const { timeline, subAgentRoutes } = await loadCodexThreadHistoryTimeline({
       requireCompleteHistory: this.initialResumePurpose === "sync",
+      forRewind: forRewind || this.historyIndex === "rewound",
       client,
       threadId,
       cwd: this.config.cwd ?? null,
@@ -4575,23 +4585,29 @@ export class CodexAppServerAgentSession implements AgentSession {
     } finally {
       this.historySubagentEvents = null;
     }
-    this.resetCodexUserMessageTurns();
+    this.userMessageTurns.clear();
     for (const entry of timeline) {
       if (entry.item.type === "tool_call" && entry.item.name === "request_user_input_async") {
         entry.item = this.asyncQuestions.timeline(entry.item.callId) ?? entry.item;
       }
       if (entry.item.type === "user_message") {
-        this.rememberCodexUserMessageTurn(entry.item.messageId, entry.providerTurnId);
+        this.rememberCodexUserMessageTurn(entry.item, entry.providerTurnId);
       }
     }
-    this.historyIndexed = true;
+    // 回退后断线时，恢复连接后才能确定哪些问题仍在。历史读取失败时保留标记，不能把截断的记录当成空对话。
+    if (this.historyIndex === "rewound") {
+      this.reconcileAsyncQuestionsAfterRewind(timeline);
+    }
+    this.historyIndex = "ready";
     return { timeline, providerSubagentEvents };
   }
 
   // Turns and rewind route by the thread's earlier turns and sub-agents. A resumed
   // session whose projection Paseo already holds reads them here and drops the rest.
   private async ensureHistoryIndexed(): Promise<void> {
-    if (this.historyIndexed) return;
+    if (this.historyIndex === "ready") {
+      return;
+    }
     await this.readThreadHistory(this.client);
   }
 
@@ -4724,6 +4740,9 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.client.request.bind(this.client),
       this.supportsInstructionSnapshots,
     );
+    if (this.historyIndex === "rewound") {
+      await this.readThreadHistory(this.client);
+    }
   }
 
   private rememberRestoredCollaborationMode(response: unknown): void {
@@ -5283,62 +5302,26 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   private rememberCodexUserMessageTurn(
-    messageId: string | null | undefined,
+    item: Extract<AgentTimelineItem, { type: "user_message" }>,
     providerTurnId?: string | null,
   ): boolean {
-    if (typeof messageId !== "string" || messageId.length === 0) {
+    const { messageId } = item;
+    if (!messageId) {
       return false;
     }
-    if (this.userMessageTurnIndexes.has(messageId)) {
+    const previous = this.userMessageTurns.get(messageId);
+    if (previous) {
       if (providerTurnId) {
-        this.userMessageProviderTurnIds.set(messageId, providerTurnId);
+        previous.turnId = providerTurnId;
       }
       return false;
     }
-    this.userMessageTurnIndexes.set(messageId, this.userMessageTurnIds.length);
-    this.userMessageTurnIds.push(messageId);
-    if (providerTurnId) {
-      this.userMessageProviderTurnIds.set(messageId, providerTurnId);
-    }
-    return true;
-  }
-
-  private resetCodexUserMessageTurns(): void {
-    this.userMessageTurnIndexes.clear();
-    this.userMessageTurnIds.length = 0;
-    this.userMessageProviderTurnIds.clear();
-  }
-
-  private truncateCodexUserMessageTurns(numTurns: number): void {
-    if (numTurns <= 0) {
-      return;
-    }
-    const retainedCount = Math.max(0, this.userMessageTurnIds.length - numTurns);
-    const removedMessageIds = this.userMessageTurnIds.splice(retainedCount);
-    for (const messageId of removedMessageIds) {
-      this.userMessageProviderTurnIds.delete(messageId);
-    }
-    this.userMessageTurnIndexes.clear();
-    this.userMessageTurnIds.forEach((messageId, index) => {
-      this.userMessageTurnIndexes.set(messageId, index);
+    // 工具通知也占用原生轮次，旧版回退需要计数，但它们没有可以定位的用户消息。
+    const isPrompt = projectAgentMessages(item).some((entry) => {
+      return entry.type === "user_message";
     });
-  }
-
-  private codexUserMessageTurns(): CodexUserMessageTurnIndex {
-    return {
-      resolve: (messageId) => {
-        const index = this.userMessageTurnIndexes.get(messageId);
-        return index === undefined
-          ? null
-          : { index, turnId: this.userMessageProviderTurnIds.get(messageId) ?? null };
-      },
-      count: () => this.userMessageTurnIds.length,
-      list: () =>
-        this.userMessageTurnIds.map((messageId) => ({
-          messageId,
-          turnId: this.userMessageProviderTurnIds.get(messageId) ?? null,
-        })),
-    };
+    this.userMessageTurns.set(messageId, { messageId, turnId: providerTurnId ?? null, isPrompt });
+    return true;
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
@@ -5353,7 +5336,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
   }
 
-  async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+  async *streamHistory(options?: { forRewind?: boolean }): AsyncGenerator<AgentStreamEvent> {
     // 交接重试会复用原会话。进程退出后，读已保存的线程前必须先恢复连接，否则会再次访问已关闭的客户端。
     if (
       !this.stagedHistory &&
@@ -5363,7 +5346,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     ) {
       await this.connect();
     }
-    const history = this.stagedHistory ?? (await this.readThreadHistory(this.client));
+    const history =
+      this.stagedHistory ?? (await this.readThreadHistory(this.client, options?.forRewind));
     this.stagedHistory = null;
     for (const event of history.providerSubagentEvents) {
       yield event;
@@ -5506,6 +5490,9 @@ export class CodexAppServerAgentSession implements AgentSession {
   }
 
   getPendingPermissions(): AgentPermissionRequest[] {
+    if (this.historyIndex === "rewound") {
+      return [...this.pendingPermissions.values()];
+    }
     return [...this.pendingPermissions.values(), ...this.asyncQuestions.pending()];
   }
 
@@ -5514,6 +5501,9 @@ export class CodexAppServerAgentSession implements AgentSession {
     response: AgentPermissionResponse,
   ): Promise<AgentPermissionResult | void> {
     if (this.asyncQuestions.hasPending(requestId)) {
+      if (this.historyIndex === "rewound") {
+        throw new Error("Reload Codex history before answering this question.");
+      }
       return this.respondToAsyncQuestion(requestId, response);
     }
     const pending = this.pendingPermissionHandlers.get(requestId);
@@ -5789,6 +5779,7 @@ export class CodexAppServerAgentSession implements AgentSession {
         systemPrompt: this.config.systemPrompt,
         mcpServers: this.config.mcpServers,
         asyncQuestions: this.asyncQuestions.serialize(),
+        ...(this.historyIndex === "rewound" ? { rewindNeedsHistory: true } : {}),
         ...(this.instructionSnapshot.describe(threadId)
           ? { paseoInstructionReceipt: this.instructionSnapshot.describe(threadId) }
           : {}),
@@ -5802,70 +5793,68 @@ export class CodexAppServerAgentSession implements AgentSession {
       : null;
   }
 
-  async revertConversation(input: { messageId: string }): Promise<ConversationRewindResult> {
-    let threadBefore: string | null;
+  async revertConversation(input: { messageId: string }): Promise<ConversationRewindCut> {
     let client: CodexAppServerClient;
+    let plan: ReturnType<typeof planCodexRewind>;
     try {
       await this.connect();
-      if (!this.client) {
-        throw new Error("Codex client is not initialized");
+      if (!this.client || !this.currentThreadId) {
+        throw new Error("Codex thread is not ready for rewind");
       }
-      if (this.currentThreadId) {
-        await this.ensureThreadLoaded();
-      } else {
-        await this.ensureThread();
-      }
-      await this.ensureHistoryIndexed();
-      threadBefore = this.currentThreadId;
       client = this.client;
+      await this.ensureThreadLoaded();
+      await this.ensureHistoryIndexed();
+      plan = planCodexRewind({
+        threadId: this.currentThreadId,
+        historyMode: await readCodexThreadHistoryMode(client, this.currentThreadId),
+        threadRollbackAvailable: this.threadRollbackAvailable,
+        messageId: input.messageId,
+        messages: Array.from(this.userMessageTurns.values()),
+      });
     } catch (error) {
       throw RewindNotAppliedError.from(error);
     }
 
-    // The rewind forks; the thread it started from stays as it was. It happened once this session
-    // continues the fork.
-    let failure: unknown = null;
-    let cut: ConversationRewindCut | null = null;
+    // 原地回退不会更换线程。只有明确拒绝才能判定未执行，断线或响应异常时由主机重读历史判定。
     try {
-      cut = await revertCodexConversation({
-        client,
-        threadId: threadBefore,
-        messageId: input.messageId,
-        cwd: this.config.cwd ?? null,
-        model: this.config.model ?? null,
-        serviceTier: this.serviceTier,
-        config: this.buildCodexInnerConfig(),
-        developerInstructions: this.threadDeveloperInstructions(),
-        userMessageTurns: this.codexUserMessageTurns(),
-        threadRollbackAvailable: this.threadRollbackAvailable,
-        setThreadId: async (threadId) => {
-          await this.instructionSnapshot.apply(
-            threadId,
-            client.request.bind(client),
-            this.supportsInstructionSnapshots,
-          );
-          this.currentThreadId = threadId;
-          this.runningShellTurnIds.clear();
-          // Codex writes a forked thread's rollout when it forks it, even before any turn.
-          this.savedThreadId = threadId;
-          this.cachedRuntimeInfo = null;
-          this.stagedHistory = await this.readThreadHistory(client);
-          this.reconcileAsyncQuestionsAfterRewind(this.stagedHistory.timeline);
-        },
-      });
+      const response = await client.request(plan.method, plan.params);
+      if (toObjectRecord(toObjectRecord(response)?.thread)?.id !== plan.params.threadId) {
+        throw new Error("Codex did not confirm the original thread after rewind");
+      }
     } catch (error) {
-      failure = error;
+      if (error instanceof CodexAppServerRpcError) {
+        if (
+          error.code === -32601 ||
+          (error.code === -32600 && error.message.includes("unknown variant"))
+        ) {
+          throw new RewindNotAppliedError("Update Codex to rewind this conversation in place.", {
+            cause: error,
+          });
+        }
+        if (error.code === -32600 || error.code === -32602) {
+          throw RewindNotAppliedError.from(error);
+        }
+      }
+      this.invalidateRewoundHistory();
+      throw error;
     }
-    if (this.currentThreadId === threadBefore) {
-      throw RewindNotAppliedError.from(
-        failure ?? new Error("Codex did not switch to the rewound thread"),
-      );
+
+    this.invalidateRewoundHistory();
+    try {
+      await this.readThreadHistory(client);
+    } catch (error) {
+      throw RewindAppliedError.from(plan.cut, error);
     }
-    if (failure) {
-      this.logger.warn({ err: failure }, "Codex rewound the conversation but failed afterwards");
+    return plan.cut;
+  }
+
+  private invalidateRewoundHistory(): void {
+    // 即使响应丢失，回退也可能已经移除了后来注入的指令。旧版 Codex 只能在创建时接收指令。
+    if (this.supportsInstructionSnapshots) {
+      this.instructionSnapshot.invalidate();
     }
-    // A failure after the switch leaves what the fork kept unreported; the resumed history shows it.
-    return cut ?? { kind: "unreported" };
+    this.historyIndex = "rewound";
+    this.runningShellTurnIds.clear();
   }
 
   async interrupt(): Promise<void> {
@@ -7818,7 +7807,12 @@ export class CodexAppServerAgentSession implements AgentSession {
   private handleThreadRolledBackNotification(
     parsed: Extract<ParsedCodexNotification, { kind: "thread_rolled_back" }>,
   ): void {
-    this.truncateCodexUserMessageTurns(parsed.numTurns);
+    if (parsed.threadId === null || parsed.threadId === this.currentThreadId) {
+      // 旧版通知只附带轮数，无法按消息条数截断。再次使用消息索引前读取实际保留的历史。
+      if (this.historyIndex === "ready") {
+        this.historyIndex = "unread";
+      }
+    }
   }
 
   private handleContextCompactedNotification(
@@ -8313,7 +8307,7 @@ export class CodexAppServerAgentSession implements AgentSession {
       this.emitSubAgentActivityUpdate(childSubAgentCallId, "running");
       return;
     }
-    if (!this.rememberCodexUserMessageTurn(timelineItem.messageId, parsed.turnId)) {
+    if (!this.rememberCodexUserMessageTurn(timelineItem, parsed.turnId)) {
       return;
     }
     const clientMessageId = timelineItem.clientMessageId ?? this.activeClientMessageId;

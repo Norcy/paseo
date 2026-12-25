@@ -34,6 +34,10 @@ export class CodexInstructionSnapshot {
     this.receipt = { threadId, digest: this.digest };
   }
 
+  invalidate(): void {
+    this.receipt = null;
+  }
+
   describe(threadId: string): InstructionReceipt | undefined {
     return this.receipt?.threadId === threadId ? { ...this.receipt } : undefined;
   }

@@ -746,6 +746,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             attachments={item.attachments}
             timestamp={item.timestamp.getTime()}
             capabilities={canRewindPrompt ? context.capabilities : undefined}
+            provider={context.provider}
             client={client}
             isFirstInGroup={layoutItem.isFirstInUserGroup}
             isLastInGroup={layoutItem.isLastInUserGroup}
@@ -759,6 +760,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [
         activeSegmentStartSeq,
         context.capabilities,
+        context.provider,
         agentId,
         client,
         pendingClientMessageIds,

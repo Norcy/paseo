@@ -1497,6 +1497,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     >
       {hasAgentComposer ? (
         <RewindCommandCenterRegistration
+          provider={agentState.provider}
           serverId={serverId}
           agentId={agentId}
           capabilities={agentState.capabilities}

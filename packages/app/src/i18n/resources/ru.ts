@@ -2431,6 +2431,7 @@ export const ru: TranslationResources = {
   rewind: {
     tooltip: "Вернуться к этому сообщению",
     warning: "Это действие нельзя отменить.",
+    warning_codex: "Навсегда удалит этот и следующие ходы. Правки файлов останутся.",
     actions: {
       conversation: "Откатить диалог",
       files: "Откатить файлы",

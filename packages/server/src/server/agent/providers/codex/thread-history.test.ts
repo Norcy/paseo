@@ -184,6 +184,9 @@ describe("Codex thread history", () => {
           .filter((request) => request.method === "thread/items/list")
           .map((request) => (request.params as { limit: number }).limit),
       ).toEqual([100, 100, 50, 25, 12, 12, 6, 6, 3, 3, 1, 1]);
+      await expect(Array.fromAsync(session.streamHistory({ forRewind: true }))).rejects.toThrow(
+        "history is too large",
+      );
       // The oversized reply failed only its own request; the session still answers.
       expect(timelineItems(await readHistory(session))).toEqual(loaded);
     } finally {

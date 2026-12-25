@@ -1183,6 +1183,30 @@ describe.each(TIMELINE_CONTRACT_BACKENDS)(
       expect(texts(await timeline.readRows(scope))).toEqual(["a"]);
     });
 
+    it("keeps or removes every queued message in a provider submission together", async () => {
+      const timeline = new AgentTimeline(createBackend());
+      await timeline.create(scope, { epoch: "e" });
+      for (const id of ["a", "b", "c"]) {
+        await timeline.ingest(scope, {
+          item: { type: "user_message", text: id, messageId: id, clientMessageId: id },
+        });
+        await timeline.attachProviderMessageId(scope, id, id === "c" ? "last" : "bundle");
+      }
+      const intent = await timeline.beginRewind(scope, "c");
+      expect(await timeline.judgeRewind(scope, intent.id, ["bundle", "last"])).toEqual({
+        kind: "unchanged",
+      });
+      await timeline.recordRewindCut(scope, intent.id, {
+        kind: "after",
+        retainedMessageId: "bundle",
+      });
+      await timeline.completeRewind(scope, intent.id);
+      expect(texts(await timeline.readRows(scope))).toEqual(["a", "b"]);
+
+      await rewind(timeline, "b");
+      expect(texts(await timeline.readRows(scope))).toEqual([]);
+    });
+
     it("bounds pages across a thousand rewinds", async () => {
       const backend = createBackend();
       const timeline = new AgentTimeline(backend);

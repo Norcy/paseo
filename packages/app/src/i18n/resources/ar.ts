@@ -2389,6 +2389,7 @@ export const ar: TranslationResources = {
   rewind: {
     tooltip: "الترجيع إلى هذه الرسالة",
     warning: "لا يمكن التراجع عن هذا الإجراء",
+    warning_codex: "تُحذف هذه الجولة وما بعدها نهائيًا. تبقى تعديلات الملفات.",
     actions: {
       conversation: "ترجيع المحادثة",
       files: "ترجيع الملفات",

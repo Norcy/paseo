@@ -2395,6 +2395,7 @@ export const zhCN: TranslationResources = {
   rewind: {
     tooltip: "回退到此消息",
     warning: "此操作无法撤销",
+    warning_codex: "永久移除本轮及后续消息，保留文件改动。",
     actions: {
       conversation: "回退对话",
       files: "回退文件",

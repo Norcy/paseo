@@ -1,263 +1,85 @@
 import { describe, expect, test } from "vitest";
+import { planCodexRewind } from "./rewind.js";
 
-import type {
-  CodexThreadForkParams,
-  CodexThreadForkResponse,
-  CodexThreadRollbackParams,
-  CodexThreadRollbackResponse,
-} from "./app-server-transport.js";
-import {
-  type CodexUserMessageTurn,
-  type CodexUserMessageTurnIndex,
-  type CodexRewindClient,
-  revertCodexConversation,
-} from "./rewind.js";
-
-class FakeCodex implements CodexRewindClient {
-  readonly recordedForks: CodexThreadForkParams[] = [];
-  readonly recordedRollbacks: CodexThreadRollbackParams[] = [];
-
-  async forkThread(params: CodexThreadForkParams): Promise<CodexThreadForkResponse> {
-    this.recordedForks.push(params);
-    return {
-      thread: {
-        id: "forked-thread",
-        sessionId: "forked-session",
-        forkedFromId: params.threadId,
-        turns: [],
-      },
-      model: "gpt-5.4-mini",
-      modelProvider: "openai",
-      serviceTier: null,
-      cwd: "/workspace/project",
-      runtimeWorkspaceRoots: [],
-      instructionSources: [],
-      approvalPolicy: "on-request",
-      approvalsReviewer: null,
-      sandbox: { type: "workspaceWrite", networkAccess: false },
-      activePermissionProfile: null,
-      reasoningEffort: null,
-    };
-  }
-
-  async rollbackThread(params: CodexThreadRollbackParams): Promise<CodexThreadRollbackResponse> {
-    this.recordedRollbacks.push(params);
-    return {
-      thread: {
-        id: params.threadId,
-        sessionId: "forked-session",
-        forkedFromId: "source-thread",
-        turns: [],
-      },
-    };
-  }
-
-  request(method: string): Promise<unknown> {
-    if (method === "thread/read") {
-      return Promise.resolve({ thread: { id: "source-thread", historyMode: "legacy" } });
-    }
-    throw new Error(`Unexpected request: ${method}`);
-  }
-}
-
-class CodexMessageTurns implements CodexUserMessageTurnIndex {
-  constructor(
-    private readonly indexesByMessageId: Map<string, number>,
-    private readonly turnIdsByMessageId: Map<string, string> = new Map(),
-  ) {}
-
-  resolve(messageId: string): { index: number; turnId: string | null } | null {
-    const index = this.indexesByMessageId.get(messageId);
-    return index === undefined
-      ? null
-      : { index, turnId: this.turnIdsByMessageId.get(messageId) ?? null };
-  }
-
-  count(): number {
-    return this.indexesByMessageId.size;
-  }
-
-  list(): CodexUserMessageTurn[] {
-    return [...this.indexesByMessageId]
-      .sort(([, left], [, right]) => left - right)
-      .map(([messageId]) => ({
-        messageId,
-        turnId: this.turnIdsByMessageId.get(messageId) ?? null,
-      }));
-  }
-}
+const input = {
+  threadId: "original",
+  historyMode: "paginated" as const,
+  threadRollbackAvailable: false,
+  messageId: "second",
+  messages: [
+    { isPrompt: true, messageId: "first", turnId: "turn-1" },
+    { isPrompt: true, messageId: "second", turnId: "turn-2" },
+    { isPrompt: true, messageId: "steer", turnId: "turn-2" },
+    { isPrompt: true, messageId: "last", turnId: "turn-3" },
+  ],
+};
 
 describe("Codex Rewind", () => {
-  test("rewinds the conversation by forking the thread and rolling back past the native user message", async () => {
-    const codex = new FakeCodex();
-    const userMessageTurns = new CodexMessageTurns(
-      new Map([
-        ["codex-first", 0],
-        ["codex-second", 1],
-      ]),
-    );
-    let reboundThreadId: string | null = null;
-
-    await revertCodexConversation({
-      client: codex,
-      threadId: "source-thread",
-      messageId: "codex-first",
-      cwd: "/workspace/project",
-      model: "gpt-5.4-mini",
-      serviceTier: null,
-      userMessageTurns,
-      threadRollbackAvailable: true,
-      setThreadId: (threadId) => {
-        reboundThreadId = threadId;
-      },
+  test("paginated history targets the original thread before the selected turn", () => {
+    expect(planCodexRewind(input)).toEqual({
+      method: "thread/revert",
+      params: { threadId: "original", beforeTurnId: "turn-2" },
+      cut: { kind: "at_target" },
     });
-
-    expect(codex.recordedForks).toEqual([
-      {
-        threadId: "source-thread",
-        cwd: "/workspace/project",
-        model: "gpt-5.4-mini",
-        serviceTier: null,
-        excludeTurns: true,
-        persistExtendedHistory: true,
-      },
-    ]);
-    expect(codex.recordedRollbacks).toEqual([{ threadId: "forked-thread", numTurns: 2 }]);
-    expect(reboundThreadId).toBe("forked-thread");
   });
 
-  test("rewinds the conversation using native user message ids hydrated from app-server history", async () => {
-    const codex = new FakeCodex();
-    const userMessageTurns = new CodexMessageTurns(
-      new Map([
-        ["codex-first", 0],
-        ["codex-second", 1],
-        ["codex-third", 2],
-      ]),
-    );
-    let reboundThreadId: string | null = null;
-
-    await revertCodexConversation({
-      client: codex,
-      threadId: "source-thread",
-      messageId: "codex-second",
-      userMessageTurns,
-      threadRollbackAvailable: true,
-      setThreadId: (threadId) => {
-        reboundThreadId = threadId;
-      },
+  test("a steer removes its whole turn, including the initial prompt", () => {
+    expect(planCodexRewind({ ...input, messageId: "steer" })).toMatchObject({
+      params: { beforeTurnId: "turn-2" },
+      cut: { kind: "after", retainedMessageId: "first" },
     });
-
-    expect(codex.recordedRollbacks).toEqual([{ threadId: "forked-thread", numTurns: 2 }]);
-    expect(reboundThreadId).toBe("forked-thread");
   });
 
-  test("rewinds a paginated conversation with one bounded fork and no rollback", async () => {
-    class PaginatedCodex extends FakeCodex {
-      override request(method: string): Promise<unknown> {
-        if (method === "thread/read") {
-          return Promise.resolve({ thread: { id: "source-thread", historyMode: "paginated" } });
-        }
-        throw new Error(`Unexpected request: ${method}`);
-      }
-
-      override rollbackThread(): Promise<CodexThreadRollbackResponse> {
-        throw new Error("paginated threads do not support thread/rollback");
-      }
-    }
-
-    const codex = new PaginatedCodex();
-    const userMessageTurns = new CodexMessageTurns(
-      new Map([
-        ["codex-first", 0],
-        ["codex-second", 1],
-      ]),
-      new Map([
-        ["codex-first", "turn-first"],
-        ["codex-second", "turn-second"],
-      ]),
-    );
-    let reboundThreadId: string | null = null;
-
-    await revertCodexConversation({
-      client: codex,
-      threadId: "source-thread",
-      messageId: "codex-first",
-      cwd: "/workspace/project",
-      model: "gpt-5.4-mini",
-      serviceTier: null,
-      userMessageTurns,
-      threadRollbackAvailable: true,
-      setThreadId: (threadId) => {
-        reboundThreadId = threadId;
-      },
+  test("anchors a steer after the last visible prompt, skipping scheduled inputs", () => {
+    const messages = [
+      input.messages[0]!,
+      { isPrompt: false, messageId: "schedule", turnId: "schedule-turn" },
+      ...input.messages.slice(1),
+    ];
+    expect(planCodexRewind({ ...input, messages, messageId: "steer" }).cut).toEqual({
+      kind: "after",
+      retainedMessageId: "first",
     });
-
-    expect(codex.recordedForks).toEqual([
-      {
-        threadId: "source-thread",
-        beforeTurnId: "turn-first",
-        cwd: "/workspace/project",
-        model: "gpt-5.4-mini",
-        serviceTier: null,
-        excludeTurns: true,
-        persistExtendedHistory: true,
-      },
-    ]);
-    expect(codex.recordedRollbacks).toEqual([]);
-    expect(reboundThreadId).toBe("forked-thread");
   });
 
-  test("does not fork a paginated thread when the target turn id is unavailable", async () => {
-    class PaginatedCodex extends FakeCodex {
-      override request(method: string): Promise<unknown> {
-        if (method === "thread/read") {
-          return Promise.resolve({ thread: { id: "source-thread", historyMode: "paginated" } });
-        }
-        throw new Error(`Unexpected request: ${method}`);
-      }
-    }
-
-    const codex = new PaginatedCodex();
-    const userMessageTurns = new CodexMessageTurns(new Map([["codex-first", 0]]));
-    let reboundThreadId: string | null = null;
-
-    await expect(
-      revertCodexConversation({
-        client: codex,
-        threadId: "source-thread",
-        messageId: "codex-first",
-        cwd: "/workspace/project",
-        model: "gpt-5.4-mini",
-        serviceTier: null,
-        userMessageTurns,
-        threadRollbackAvailable: true,
-        setThreadId: (threadId) => {
-          reboundThreadId = threadId;
-        },
-      }),
-    ).rejects.toThrow("Codex could not find the turn containing user message codex-first");
-
-    expect(codex.recordedForks).toEqual([]);
-    expect(codex.recordedRollbacks).toEqual([]);
-    expect(reboundThreadId).toBeNull();
+  test("refuses a steer when a scheduled task started its turn", () => {
+    const messages = [
+      { isPrompt: false, messageId: "schedule", turnId: "turn-2" },
+      ...input.messages.slice(1),
+    ];
+    expect(() => {
+      planCodexRewind({ ...input, messages });
+    }).toThrow("started by a task");
   });
 
-  test("declines to rewind when the user message is not in the Codex thread", async () => {
-    const codex = new FakeCodex();
-    const userMessageTurns = new CodexMessageTurns(new Map([["codex-first", 0]]));
+  test("legacy rollback counts native turns only once", () => {
+    expect(
+      planCodexRewind({ ...input, historyMode: "legacy", threadRollbackAvailable: true }),
+    ).toEqual({
+      method: "thread/rollback",
+      params: { threadId: "original", numTurns: 2 },
+      cut: { kind: "at_target" },
+    });
+  });
 
-    await expect(
-      revertCodexConversation({
-        client: codex,
-        threadId: "source-thread",
-        messageId: "missing-message",
-        userMessageTurns,
-        threadRollbackAvailable: true,
-        setThreadId: () => undefined,
-      }),
-    ).rejects.toThrow("Codex could not find user message missing-message");
-    expect(codex.recordedForks).toEqual([]);
-    expect(codex.recordedRollbacks).toEqual([]);
+  test("refuses unsupported history instead of starting another thread", () => {
+    expect(() => {
+      planCodexRewind({ ...input, historyMode: "legacy" });
+    }).toThrow("legacy");
+  });
+
+  test("refuses a target without a native turn id", () => {
+    expect(() => {
+      planCodexRewind({
+        ...input,
+        messages: [{ isPrompt: true, messageId: "second", turnId: null }],
+      });
+    }).toThrow("could not find the turn");
+  });
+
+  test("refuses a message absent from the thread", () => {
+    expect(() => {
+      planCodexRewind({ ...input, messageId: "missing" });
+    }).toThrow("could not find user message missing");
   });
 });

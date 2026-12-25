@@ -2454,6 +2454,7 @@ export const en = {
   rewind: {
     tooltip: "Rewind to this message",
     warning: "This action cannot be undone",
+    warning_codex: "Permanently removes this turn onward. File edits stay.",
     actions: {
       conversation: "Rewind conversation",
       files: "Rewind files",

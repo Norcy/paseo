@@ -17,12 +17,14 @@ import {
 } from "./use-rewind-capabilities";
 
 export function RewindCommandCenterRegistration({
+  provider,
   serverId,
   agentId,
   capabilities,
   timelineSync,
   enabled,
 }: {
+  provider?: string;
   serverId: string;
   agentId: string;
   capabilities: AgentCapabilityFlags | null | undefined;
@@ -76,7 +78,7 @@ export function RewindCommandCenterRegistration({
       presentation: {
         kind: "action",
         title: item.label,
-        subtitle: t("rewind.warning"),
+        subtitle: t("rewind.warning", { context: provider }),
         icon: getCommandCenterIcon(Undo2),
       },
       run: async () => {
@@ -90,7 +92,7 @@ export function RewindCommandCenterRegistration({
         }
       },
     }));
-  }, [items, message, rewindAgent, t, toast]);
+  }, [items, message, provider, rewindAgent, t, toast]);
 
   useCommandCenterActions({
     sourceId: `rewind:${serverId}:${agentId}`,

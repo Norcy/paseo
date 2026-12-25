@@ -109,6 +109,7 @@ interface UserMessageProps {
   /** The timeline item's id, which keeps the message's expanded state. */
   itemId: string;
   sender?: AgentMessage["sender"];
+  provider?: string;
   serverId?: string;
   agentId?: string;
   messageId?: string;
@@ -450,6 +451,7 @@ const MESSAGE_TEXT_DATASET = { messageText: "true" };
 export const UserMessage = memo(function UserMessage({
   itemId,
   sender,
+  provider,
   serverId,
   agentId,
   messageId,
@@ -593,6 +595,7 @@ export const UserMessage = memo(function UserMessage({
             </Text>
             {capabilities && isRewindableMessage(messageId, message) ? (
               <RewindMenu
+                provider={provider}
                 capabilities={capabilities}
                 isPending={rewindMutation.isPending}
                 rewoundText={message}

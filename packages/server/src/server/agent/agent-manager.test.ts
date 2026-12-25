@@ -1187,7 +1187,7 @@ test("resuming retries the history import after a stream failure and imports it 
         provider: "codex",
         item: {
           type: "user_message",
-          text: attempts === 4 ? "changed" : "hello",
+          text: attempts === 5 ? "changed" : "hello",
           messageId: "provider-1",
         },
       };
@@ -1197,6 +1197,13 @@ test("resuming retries the history import after a stream failure and imports it 
         provider: "codex",
         item: { type: "assistant_message", text: "provider history" },
       };
+      if (attempts === 4) {
+        yield {
+          type: "timeline",
+          provider: "codex",
+          item: { type: "user_message", text: "new on desktop", messageId: "provider-2" },
+        };
+      }
     }
   }
   const manager = new AgentManager({
@@ -1232,9 +1239,17 @@ test("resuming retries the history import after a stream failure and imports it 
       { type: "user_message", text: "hello", messageId: "provider-1" },
       { type: "assistant_message", text: "provider history" },
     ]);
+    // 上次同步后桌面端新增的消息不能被手机上的回退一起移除。
+    await expect(manager.rewind(agent.id, "provider-1", "conversation")).rejects.toThrow(
+      "Sync Codex history",
+    );
+    expect(manager.hasInFlightRun(agent.id)).toBe(false);
     await manager.closeAgent(agent.id);
     const reopened = await manager.resumeAgentFromPersistence(handle, { cwd: workdir }, agent.id);
     expect(reopened.codexHistory?.kind).toBe("diverged");
+    await expect(manager.rewind(agent.id, "provider-1", "conversation")).rejects.toThrow(
+      "Sync Codex history",
+    );
     expect((await manager.getTimeline(agent.id))[0]).toMatchObject({ text: "hello" });
   } finally {
     await manager.closeAgent("00000000-0000-4000-8000-000000000120").catch(() => undefined);

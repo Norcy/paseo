@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, it } from "vitest";
+import { createInstance } from "i18next";
 import { ar } from "./resources/ar";
 import { en } from "./resources/en";
 import { es } from "./resources/es";
@@ -498,6 +499,13 @@ describe("translation resources", () => {
     expect(en.pairing.direct.fields.host).toBe("Host");
     expect(en.pairing.scan.title).toBe("Scan QR");
     expect(en.pairing.device.copy).toBe("Copy");
+  });
+
+  it("explains the scope of Codex rewind without changing other providers", async () => {
+    const i18n = createInstance();
+    await i18n.init({ lng: "zh-CN", resources: { "zh-CN": { translation: zhCN } } });
+    expect(i18n.t("rewind.warning", { context: "codex" })).toBe(zhCN.rewind.warning_codex);
+    expect(i18n.t("rewind.warning", { context: "claude" })).toBe(zhCN.rewind.warning);
   });
 
   it("includes shared utility chrome keys for the Batch 4F migration", () => {

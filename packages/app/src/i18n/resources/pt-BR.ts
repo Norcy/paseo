@@ -2431,6 +2431,7 @@ export const ptBR: TranslationResources = {
   rewind: {
     tooltip: "Voltar para esta mensagem",
     warning: "Esta ação não pode ser desfeita",
+    warning_codex: "Exclui este turno e os seguintes de vez. Mantém as edições nos arquivos.",
     actions: {
       conversation: "Reverter conversa",
       files: "Reverter arquivos",
