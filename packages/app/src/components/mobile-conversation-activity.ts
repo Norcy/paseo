@@ -1,7 +1,7 @@
 import type { Agent } from "@/stores/session-store";
 import { isSidebarActiveAgent } from "@/utils/sidebar-agent-state";
 
-export const RECENT_CONVERSATION_WINDOW_MS = 3 * 24 * 60 * 60 * 1000;
+export const RECENT_CONVERSATION_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export function resolveConversationActivityTime(
   agent: Pick<Agent, "lastActivityAt" | "lastUserMessageAt" | "attentionTimestamp">,
@@ -17,7 +17,6 @@ export function resolveConversationActivityTime(
 
 export function selectActivityConversations(input: {
   entries: readonly Agent[];
-  liveActivityByAgentId: ReadonlyMap<string, Date>;
   isTurnActive: (agent: Agent) => boolean;
   now: number;
 }): Agent[] {
@@ -31,10 +30,8 @@ export function selectActivityConversations(input: {
     }
     seen.add(key);
 
-    const activityTime = resolveConversationActivityTime(
-      agent,
-      input.liveActivityByAgentId.get(agent.id),
-    );
+    // 列表的 lastActivityAt 和实时活动都来自记录更新时间，重命名也会刷新，不能据此判断是否聊过。
+    const activityTime = agent.lastUserMessageAt?.getTime() ?? 0;
     const active = isSidebarActiveAgent({
       status: input.isTurnActive(agent) ? "running" : agent.status,
       backgroundWork: agent.backgroundWork,

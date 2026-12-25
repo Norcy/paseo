@@ -1,4 +1,5 @@
-import { useCallback, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { subscribeToRelativeTimeTick } from "@/utils/relative-time-ticker";
 import { useToast } from "@/contexts/toast-context";
 import { prepareProjectConversation } from "@/projects/prepare-project-conversation";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
@@ -46,7 +47,9 @@ interface ConversationGroup {
 export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
   const { t } = useTranslation();
   const [activityOnly, setActivityOnly] = useState(false);
+  const [activityNow, setActivityNow] = useState(Date.now);
   const toggleActivity = useCallback(() => {
+    setActivityNow(Date.now());
     setActivityOnly((prev) => {
       return !prev;
     });
@@ -110,6 +113,13 @@ export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
       return { project, entries };
     });
   }, [agentLastActivity, projects, sessions]);
+  useEffect(() => {
+    if (activityOnly) {
+      return subscribeToRelativeTimeTick("minute", () => {
+        setActivityNow(Date.now());
+      });
+    }
+  }, [activityOnly]);
   const activityEntries = useMemo(() => {
     if (!activityOnly) {
       return [];
@@ -119,13 +129,12 @@ export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
     });
     return selectActivityConversations({
       entries,
-      liveActivityByAgentId: agentLastActivity,
       isTurnActive: (agent) => {
         return selectAgentTurnPresentation(sessions[agent.serverId], agent.id).isActive;
       },
-      now: Date.now(),
+      now: activityNow,
     });
-  }, [activityOnly, agentLastActivity, groups, sessions]);
+  }, [activityOnly, activityNow, groups, sessions]);
   const emptyLabel = t("sidebar.empty.noConversations", "No conversations yet");
   const newLabel = t("sidebar.actions.newConversation", "New conversation");
   const headerTitle = activityOnly

@@ -55,35 +55,34 @@ describe("resolveConversationActivityTime", () => {
 });
 
 describe("selectActivityConversations", () => {
-  test("keeps active conversations older than 3 days ahead of recent idle ones", () => {
+  test("keeps active conversations older than 24 hours ahead of recent idle ones", () => {
     const oldRunning = createAgent({
       id: "old-running",
       status: "running",
-      lastActivityAt: new Date(NOW - 10 * 24 * 60 * 60 * 1000),
+      lastUserMessageAt: new Date(NOW - 10 * 24 * 60 * 60 * 1000),
     });
     const oldAttention = createAgent({
       id: "old-attention",
       status: "idle",
       requiresAttention: true,
       attentionReason: "finished",
-      lastActivityAt: new Date(NOW - 5 * 24 * 60 * 60 * 1000),
+      lastUserMessageAt: new Date(NOW - 5 * 24 * 60 * 60 * 1000),
     });
     const recentOlder = createAgent({
       id: "recent-older",
-      lastActivityAt: new Date(NOW - RECENT_CONVERSATION_WINDOW_MS),
+      lastUserMessageAt: new Date(NOW - RECENT_CONVERSATION_WINDOW_MS),
     });
     const recentNewer = createAgent({
       id: "recent-newer",
-      lastActivityAt: new Date(NOW - 60_000),
+      lastUserMessageAt: new Date(NOW - 60_000),
     });
     const staleIdle = createAgent({
       id: "stale-idle",
-      lastActivityAt: new Date(NOW - RECENT_CONVERSATION_WINDOW_MS - 1),
+      lastUserMessageAt: new Date(NOW - 24 * 60 * 60 * 1000 - 1),
     });
 
     const result = selectActivityConversations({
       entries: [staleIdle, recentOlder, oldRunning, recentNewer, oldAttention],
-      liveActivityByAgentId: new Map(),
       isTurnActive: () => {
         return false;
       },
@@ -97,8 +96,8 @@ describe("selectActivityConversations", () => {
     ).toEqual(["old-attention", "old-running", "recent-newer", "recent-older"]);
   });
 
-  test("honors live activity, user message time, attention time, and active turns", () => {
-    const liveRecent = createAgent({ id: "live-recent" });
+  test("ignores record and attention updates but keeps recent messages and active turns", () => {
+    const renamed = createAgent({ id: "renamed", lastActivityAt: new Date(NOW) });
     const userRecent = createAgent({
       id: "user-recent",
       lastUserMessageAt: new Date(NOW - 2_000),
@@ -113,8 +112,7 @@ describe("selectActivityConversations", () => {
     });
 
     const result = selectActivityConversations({
-      entries: [liveRecent, userRecent, attentionRecent, turnActive],
-      liveActivityByAgentId: new Map([["live-recent", new Date(NOW - 3_000)]]),
+      entries: [renamed, userRecent, attentionRecent, turnActive],
       isTurnActive: (agent) => {
         return agent.id === "turn-active";
       },
@@ -125,28 +123,27 @@ describe("selectActivityConversations", () => {
       result.map((agent) => {
         return agent.id;
       }),
-    ).toEqual(["turn-active", "attention-recent", "user-recent", "live-recent"]);
+    ).toEqual(["turn-active", "user-recent"]);
   });
 
   test("deduplicates entries by serverId and id and handles empty lists", () => {
     const first = createAgent({
       id: "dup",
-      lastActivityAt: new Date(NOW - 1_000),
+      lastUserMessageAt: new Date(NOW - 1_000),
     });
     const second = createAgent({
       id: "dup",
-      lastActivityAt: new Date(NOW - 5_000),
+      lastUserMessageAt: new Date(NOW - 5_000),
     });
     const otherHost = createAgent({
       id: "dup",
       serverId: "host-2",
-      lastActivityAt: new Date(NOW - 2_000),
+      lastUserMessageAt: new Date(NOW - 2_000),
     });
 
     expect(
       selectActivityConversations({
         entries: [],
-        liveActivityByAgentId: new Map(),
         isTurnActive: () => {
           return false;
         },
@@ -156,7 +153,6 @@ describe("selectActivityConversations", () => {
 
     const result = selectActivityConversations({
       entries: [first, second, otherHost],
-      liveActivityByAgentId: new Map(),
       isTurnActive: () => {
         return false;
       },
