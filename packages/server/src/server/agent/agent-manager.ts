@@ -6152,10 +6152,13 @@ export class AgentManager {
     let agent = this.requireSessionAgent(agentId);
     if (this.historySessions.has(agent.session)) {
       agent = await this.ensureInteractiveSession(agentId);
+      if (agent.codexHistory?.kind === "appended") {
+        throw new Error("New Codex messages arrived. Review them before rewinding.");
+      }
     }
     // An interactive session acquires its rewind lock without yielding: without an active run,
     // the rewind holds the run from its call, so no prompt starts while it reads the history.
-    const heldFromCall = this.hasInFlightRun(agentId) ? null : this.runs.createPendingRun(agentId);
+    let lock = this.hasInFlightRun(agentId) ? null : this.runs.createPendingRun(agentId);
     const scope: TimelineScope = { agentId };
     let providerMessageId: string;
     // Opening the rewind checks its target is active, before a running turn is canceled for it.
@@ -6165,16 +6168,28 @@ export class AgentManager {
       agent = this.requireSessionAgent(agentId);
       if (mode !== "files") await this.settleOpenRewind(agent, { judge: false });
       else await this.timeline.assertRewindTargetInActiveSegment(scope, messageId);
-      providerMessageId = await this.resolveRewindTarget(agentId, messageId);
+      providerMessageId = await this.resolveRewindTarget(agent, messageId);
       if (mode !== "files") intent = await this.timeline.beginRewind(scope, messageId);
-      if (!heldFromCall) await this.cancelAgentRunBefore(agentId, "rewind");
+      if (!lock) {
+        await this.cancelAgentRunBefore(agentId, "rewind");
+        lock = this.runs.createPendingRun(agentId);
+      }
+      // 交接失败或重启后，内存中的同步状态不能证明桌面端没有新消息。持有写入权后再核对一次。
+      if (intent && agent.provider === "codex") {
+        const ids = await this.readProviderPromptIds(agent.session);
+        const verdict = await this.timeline.judgeRewind(scope, intent.id, ids);
+        if (verdict.kind !== "unchanged") {
+          throw new Error("Sync Codex history before rewinding this conversation.");
+        }
+      }
     } catch (error) {
       if (intent) await this.timeline.abandonRewind(scope, intent.id);
-      if (heldFromCall) this.runs.settleForegroundRun(agentId, heldFromCall.token);
+      if (lock) {
+        this.runs.settleForegroundRun(agentId, lock.token);
+      }
       throw error;
     }
 
-    const lock = heldFromCall ?? this.runs.createPendingRun(agentId);
     try {
       this.logger.info(
         { agentId, provider: agent.provider, messageId, mode },
@@ -6198,8 +6213,7 @@ export class AgentManager {
         "agent.rewind.complete",
       );
     } catch (error) {
-      // Native rewind can commit a fork before history refresh fails. Recovery
-      // must resume that latest handle rather than the abandoned conversation.
+      // 提供方可能已经完成回退，只是后续历史读取失败。恢复时需要使用最新的会话信息。
       this.refreshSessionPersistence(agent);
       await this.persistSnapshot(agent);
       this.logger.warn(
@@ -6349,17 +6363,31 @@ export class AgentManager {
   /** The prompt ids of the provider's current history, in order. Reads; records nothing. */
   private async readProviderPromptIds(session: AgentSession): Promise<string[]> {
     const ids: string[] = [];
-    for await (const event of session.streamHistory()) {
-      if (event.type !== "timeline" || event.item.type !== "user_message") continue;
-      if (event.item.messageId && ids.at(-1) !== event.item.messageId)
-        ids.push(event.item.messageId);
+    for await (const event of session.streamHistory({ forRewind: true })) {
+      if (event.type !== "timeline" || event.item.type !== "user_message") {
+        continue;
+      }
+      // 定时任务和 Agent 通知在提供方也是输入，但时间线将它们显示为工具记录。合批的用户消息只计一次。
+      for (const item of projectAgentMessages(event.item)) {
+        if (item.type === "user_message" && item.messageId && ids.at(-1) !== item.messageId) {
+          ids.push(item.messageId);
+        }
+      }
     }
     return ids;
   }
 
   /** The provider's id for the rewound prompt. Paseo-submitted prompts need its acknowledgement. */
-  private async resolveRewindTarget(agentId: string, messageId: string): Promise<string> {
-    const submittedRow = await this.timeline.findSubmittedPrompt({ agentId }, messageId);
+  private async resolveRewindTarget(agent: ActiveManagedAgent, messageId: string): Promise<string> {
+    // 原地回退也会移除桌面端本轮及之后的消息。交接未完成或双方历史不一致时，不能按手机上的旧记录回退。
+    if (
+      agent.persistence?.provider === "codex" &&
+      (agent.codexHistory?.kind === "diverged" ||
+        isCodexHandoffPending(this, agent.persistence.sessionId))
+    ) {
+      throw new Error("Sync Codex history before rewinding this conversation.");
+    }
+    const submittedRow = await this.timeline.findSubmittedPrompt({ agentId: agent.id }, messageId);
     if (submittedRow?.item.type !== "user_message" || submittedRow.item.messageId !== messageId) {
       return messageId;
     }

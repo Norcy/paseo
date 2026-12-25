@@ -2337,6 +2337,7 @@ async function loadCodexThreadHistoryTimeline(params: {
   cwd: string | null;
   readLatestTurn?: boolean;
   requireCompleteHistory?: boolean;
+  forRewind?: boolean;
 }): Promise<CodexThreadHistoryProjection> {
   const timeline: PersistedTimelineEntry[] = [];
   const subAgentsByThreadId = new Map<string, HistoricalCodexSubAgent>();
@@ -2355,7 +2356,11 @@ async function loadCodexThreadHistoryTimeline(params: {
       },
     );
   } catch (error) {
-    if (params.requireCompleteHistory || !(error instanceof CodexThreadHistoryTooLargeError)) {
+    if (
+      params.requireCompleteHistory ||
+      params.forRewind ||
+      !(error instanceof CodexThreadHistoryTooLargeError)
+    ) {
       throw error;
     }
     // The session stays usable; the row says why the history stops here.
@@ -4554,6 +4559,7 @@ export class CodexAppServerAgentSession implements AgentSession {
   // sub-agent routes. The caller owns the returned history; nothing retains it.
   private async readThreadHistory(
     client: CodexAppServerClientLike | null,
+    forRewind = false,
   ): Promise<CodexThreadHistory> {
     const threadId = this.savedCurrentThreadId();
     if (!client || !threadId) {
@@ -4561,6 +4567,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     }
     const { timeline, subAgentRoutes } = await loadCodexThreadHistoryTimeline({
       requireCompleteHistory: this.initialResumePurpose === "sync",
+      forRewind,
       client,
       threadId,
       cwd: this.config.cwd ?? null,
@@ -5353,7 +5360,7 @@ export class CodexAppServerAgentSession implements AgentSession {
     };
   }
 
-  async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+  async *streamHistory(options?: { forRewind?: boolean }): AsyncGenerator<AgentStreamEvent> {
     // 交接重试会复用原会话。进程退出后，读已保存的线程前必须先恢复连接，否则会再次访问已关闭的客户端。
     if (
       !this.stagedHistory &&
@@ -5363,7 +5370,8 @@ export class CodexAppServerAgentSession implements AgentSession {
     ) {
       await this.connect();
     }
-    const history = this.stagedHistory ?? (await this.readThreadHistory(this.client));
+    const history =
+      this.stagedHistory ?? (await this.readThreadHistory(this.client, options?.forRewind));
     this.stagedHistory = null;
     for (const event of history.providerSubagentEvents) {
       yield event;
