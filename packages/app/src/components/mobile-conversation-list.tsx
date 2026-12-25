@@ -40,15 +40,13 @@ import {
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { selectAgentTurnPresentation, useSessionStore, type Agent } from "@/stores/session-store";
-import {
-  useConversationListViewStore,
-  type ConversationListViewMode,
-} from "@/stores/conversation-list-view-store";
 import { useSidebarCollapsedSectionsStore } from "@/stores/sidebar-collapsed-sections-store";
 import {
   resolveConversationActivityTime,
   selectActivityConversations,
 } from "./mobile-conversation-activity";
+
+type ConversationListViewMode = "project" | "activity";
 
 const byProjectIcon = <DensityIcon icon={Folder} size="xs" color="foregroundMuted" />;
 const activityIcon = <DensityIcon icon={Activity} size="xs" color="foregroundMuted" />;
@@ -60,12 +58,7 @@ interface ConversationGroup {
 
 export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
   const { t } = useTranslation();
-  const viewMode = useConversationListViewStore((state) => {
-    return state.viewMode;
-  });
-  const setViewMode = useConversationListViewStore((state) => {
-    return state.setViewMode;
-  });
+  const [viewMode, setViewMode] = useState<ConversationListViewMode>("project");
   const selection = useActiveWorkspaceSelection();
   const activeAgentId = useSessionStore((state) => {
     if (!selection) {
