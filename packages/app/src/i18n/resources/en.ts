@@ -1362,9 +1362,9 @@ export const en = {
   },
   sidebar: {
     conversations: {
-      title: "Conversations",
-      activityTitle: "Activity",
-      filterTrigger: "Toggle activity view",
+      title: "By project",
+      activityTitle: "By priority",
+      filterTrigger: "Switch between project and priority views",
     },
     view: {
       failed: "Sidebar view failed to load.",
