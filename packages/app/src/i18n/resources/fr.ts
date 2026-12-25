@@ -2445,6 +2445,7 @@ export const fr: TranslationResources = {
   rewind: {
     tooltip: "Revenir à ce message",
     warning: "Cette action est irréversible",
+    warning_codex: "Supprime ce tour et les suivants sans retour. Fichiers inchangés.",
     actions: {
       conversation: "Revenir en arrière sur la conversation",
       files: "Revenir en arrière sur les fichiers",

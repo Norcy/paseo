@@ -18,6 +18,7 @@ import { type RewindMode, useRewindMenuItems } from "./use-rewind-capabilities";
 import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
 
 interface RewindMenuProps {
+  provider?: string;
   capabilities: AgentCapabilityFlags;
   rewoundText: string;
   onRewind: (input: { mode: RewindMode; rewoundText: string }) => Promise<void> | void;
@@ -37,6 +38,7 @@ function getIcon(mode: RewindMode, color: string): ReactElement {
 }
 
 export const RewindMenu = memo(function RewindMenu({
+  provider,
   capabilities,
   rewoundText,
   onRewind,
@@ -117,7 +119,7 @@ export const RewindMenu = memo(function RewindMenu({
       </Tooltip>
       <DropdownMenuContent align="end" minWidth={220} side="bottom" testID={`${testID}-content`}>
         <View style={styles.warningHeader}>
-          <Text style={styles.warningText}>{t("rewind.warning")}</Text>
+          <Text style={styles.warningText}>{t("rewind.warning", { context: provider })}</Text>
         </View>
         <DropdownMenuSeparator />
         {items.map((item) => (

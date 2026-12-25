@@ -2449,6 +2449,8 @@ export const es: TranslationResources = {
   rewind: {
     tooltip: "Rebobinar a este mensaje",
     warning: "Esta acción no se puede deshacer.",
+    warning_codex:
+      "Borra este turno y los siguientes para siempre. Conserva los cambios en archivos.",
     actions: {
       conversation: "Rebobinar conversación",
       files: "Rebobinar archivos",

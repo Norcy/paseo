@@ -2415,6 +2415,7 @@ export const ja: TranslationResources = {
   rewind: {
     tooltip: "このメッセージに巻き戻す",
     warning: "この操作は元に戻せません",
+    warning_codex: "このターン以降を完全に削除します。ファイルの変更は残ります。",
     actions: {
       conversation: "会話を巻き戻す",
       files: "ファイルを巻き戻す",

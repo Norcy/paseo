@@ -2419,6 +2419,7 @@ export const ko: TranslationResources = {
   rewind: {
     tooltip: "이 메시지로 되감기",
     warning: "이 작업은 되돌릴 수 없습니다",
+    warning_codex: "이 턴부터 영구 삭제합니다. 파일 변경은 유지됩니다.",
     actions: {
       conversation: "대화 되감기",
       files: "파일 되감기",
