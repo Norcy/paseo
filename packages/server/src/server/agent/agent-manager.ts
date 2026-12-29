@@ -517,6 +517,15 @@ export type ImportablePersistedAgentQueryOptions = Omit<ListImportableSessionsOp
   providerFilter?: Set<string>;
 };
 
+export interface AgentImportInput {
+  provider: AgentProvider;
+  providerHandleId: string;
+  listedSession?: Pick<ImportableProviderSession, "title" | "firstPromptPreview">;
+  cwd: string;
+  workspaceId: string;
+  labels?: Record<string, string>;
+}
+
 export interface ManagedImportableProviderSession extends ImportableProviderSession {
   provider: AgentProvider;
 }
@@ -1072,14 +1081,12 @@ function projectImportedTimelineEntries(
 function resolveImportedAgentTitle(
   config: AgentSessionConfig,
   entries: readonly Pick<TimelineEntry, "item">[],
+  listedSession?: AgentImportInput["listedSession"],
 ): string | null {
-  const initialPrompt = getFirstUserMessageTextFromEntries(entries);
-  if (!initialPrompt) {
-    return null;
-  }
+  // 部分 Codex 对话的历史没有用户消息，仍需保留列表里的正式标题。预览只用于生成临时标题。
   const { explicitTitle, provisionalTitle } = resolveCreateAgentTitles({
-    configTitle: config.title,
-    initialPrompt,
+    configTitle: listedSession?.title ?? config.title,
+    initialPrompt: getFirstUserMessageTextFromEntries(entries) ?? listedSession?.firstPromptPreview,
   });
   return explicitTitle ?? provisionalTitle ?? null;
 }
@@ -2526,13 +2533,7 @@ export class AgentManager {
     return await this.settleStoredRewind(registered);
   }
 
-  importProviderSession(input: {
-    provider: AgentProvider;
-    providerHandleId: string;
-    cwd: string;
-    workspaceId: string;
-    labels?: Record<string, string>;
-  }): Promise<ManagedAgent> {
+  importProviderSession(input: AgentImportInput): Promise<ManagedAgent> {
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
     return this.trackAgentRegistrationOperation(
       this.launchAgent(resolvedAgentId, () => this.importAgentSession(input, resolvedAgentId)),
@@ -2540,13 +2541,7 @@ export class AgentManager {
   }
 
   private async importAgentSession(
-    input: {
-      provider: AgentProvider;
-      providerHandleId: string;
-      cwd: string;
-      workspaceId: string;
-      labels?: Record<string, string>;
-    },
+    input: AgentImportInput,
     resolvedAgentId: string,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
@@ -2601,7 +2596,11 @@ export class AgentManager {
         { resolveDefaultModel: false },
       );
       const importedEntries = projectImportedTimelineEntries(input.provider, imported.timeline);
-      const initialTitle = resolveImportedAgentTitle(importedConfig, importedEntries);
+      const initialTitle = resolveImportedAgentTitle(
+        importedConfig,
+        importedEntries,
+        input.listedSession,
+      );
 
       handedToRegistration = true;
       const agent = await this.registerSession(imported.session, importedConfig, resolvedAgentId, {

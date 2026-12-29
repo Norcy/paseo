@@ -10071,6 +10071,7 @@ describe("Codex importable sessions", () => {
         lastPromptPreview: "First A session",
       }),
     );
+    expect(sessions[1]).toMatchObject({ title: null, firstPromptPreview: "Second A session" });
     expect(calls).toEqual([
       {
         method: "initialize",

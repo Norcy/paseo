@@ -9140,7 +9140,8 @@ export class CodexAppServerAgentClient implements AgentClient {
         const threadId = typeof thread.id === "string" ? thread.id : "";
         const cwd = typeof thread.cwd === "string" ? thread.cwd : process.cwd();
         const preview = typeof thread.preview === "string" ? thread.preview : null;
-        const title = typeof thread.name === "string" && thread.name.trim() ? thread.name : preview;
+        const title =
+          typeof thread.name === "string" && thread.name.trim() ? thread.name.trim() : null;
 
         return {
           providerHandleId: threadId,

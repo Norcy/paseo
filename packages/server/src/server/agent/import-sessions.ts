@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { Logger } from "pino";
 import type { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import type {
+  AgentImportInput,
   AgentManager,
   ManagedAgent,
   ManagedImportableProviderSession,
@@ -77,6 +78,7 @@ export interface ListImportableProviderSessionsResult {
 
 export interface ImportProviderSessionInput {
   onlyNew?: boolean;
+  listedSession?: AgentImportInput["listedSession"];
   request: NormalizedImportAgentRequest;
   workspaceProvisioning: Pick<WorkspaceProvisioningService, "runInImportWorkspace">;
   agentManager: ImportSessionAgentManager;
@@ -266,6 +268,7 @@ async function importProviderSessionNow(
   const snapshot = await input.agentManager.importProviderSession({
     provider,
     providerHandleId,
+    listedSession: input.listedSession,
     cwd,
     workspaceId,
     labels,
