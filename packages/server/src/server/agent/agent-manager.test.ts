@@ -6415,9 +6415,11 @@ test("importProviderSession preserves the native model instead of applying the n
     providerHandleId: "native-session",
     cwd: workdir,
     workspaceId: "import-model",
+    listedSession: { title: "Imported title", firstPromptPreview: "Preview" },
   });
   await manager.flush();
 
+  expect((await storage.get(imported.id))?.title).toBe("Imported title");
   expect(imported.runtimeInfo?.model).toBe(nativeModel);
   expect(imported.config.model).toBe(nativeModel);
   expect(client.importConfig?.model).toBeUndefined();

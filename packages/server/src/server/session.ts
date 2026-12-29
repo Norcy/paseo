@@ -5765,9 +5765,11 @@ export class Session {
           return result.sessions.filter((session) => !isMetadataGenerationSession(session));
         },
         sync: async (agentId, session) => {
-          // Codex 未命名时会用首条消息作预览，不能用预览覆盖用户在 Paseo 设置的标题。
-          const title = session.title === session.firstPromptPreview ? null : session.title;
-          return this.agentManager.syncCodexConversation(agentId, session.providerHandleId, title);
+          return this.agentManager.syncCodexConversation(
+            agentId,
+            session.providerHandleId,
+            session.title,
+          );
         },
         find: async (sessionId) => {
           const records = await this.agentStorage.listByProviderSession("codex", sessionId, {
@@ -5786,6 +5788,7 @@ export class Session {
             throw new Error(`Not a directory: ${session.cwd}`);
           const { snapshot, createdWorkspace } = await importProviderSession({
             onlyNew: true,
+            listedSession: session,
             request: {
               provider: "codex",
               providerHandleId: session.providerHandleId,
