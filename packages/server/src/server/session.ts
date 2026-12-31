@@ -3910,6 +3910,13 @@ export class Session {
 
   private dispatchProviderMessage(msg: SessionInboundMessage): Promise<void> | undefined {
     switch (msg.type) {
+      case "agent.codex.list_sections.request":
+        return this.agentManager.listCodexSections().then((sections) => {
+          return this.emit({
+            type: "agent.codex.list_sections.response",
+            payload: { requestId: msg.requestId, sections },
+          });
+        });
       case "agent.codex.handoff.request":
         return this.handleCodexHandoff(msg);
       case "agent.codex.import_all.request":

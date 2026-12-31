@@ -15,7 +15,11 @@ import {
   type ToolPolicy,
 } from "@getpaseo/protocol/agent-types";
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
-import type { AgentAttachment, ProviderInstallationInspection } from "@getpaseo/protocol/messages";
+import type {
+  AgentAttachment,
+  CodexSection,
+  ProviderInstallationInspection,
+} from "@getpaseo/protocol/messages";
 import type {
   ProviderCatalogRefreshMode,
   ProviderInspection,
@@ -1117,6 +1121,7 @@ export interface AgentClient {
   readonly installation?: AgentClientInstallation;
   /** Return positively confirmed native archives; absence never implies restoration. */
   listArchivedSessionIds?(signal: AbortSignal): Promise<string[]>;
+  listCodexSections?(threadIds: ReadonlySet<string>): Promise<CodexSection[]>;
   archiveNativeSession?(handle: AgentPersistenceHandle): Promise<void>;
   /**
    * Unarchive a durable native session in the provider.

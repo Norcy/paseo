@@ -1722,6 +1722,11 @@ export const CodexImportStatusRequestSchema = z.object({
   requestId: z.string(),
 });
 
+const CodexSectionsRequestSchema = z.object({
+  type: z.literal("agent.codex.list_sections.request"),
+  requestId: z.string(),
+});
+
 export const FetchAgentRequestMessageSchema = z.object({
   type: z.literal("fetch_agent_request"),
   requestId: z.string(),
@@ -3951,6 +3956,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   CodexHandoffRequestSchema,
   CodexImportStartRequestSchema,
   CodexImportStatusRequestSchema,
+  CodexSectionsRequestSchema,
   FetchWorkspacesRequestMessageSchema,
   FetchWorkspaceRequestMessageSchema,
   ProjectListRequestMessageSchema,
@@ -4582,6 +4588,7 @@ export const ServerInfoStatusPayloadSchema = z
         importSessionSearch: z.boolean().optional(),
         codexBulkImport: z.boolean().optional(),
         codexImportResults: z.boolean().optional(),
+        codexSections: z.boolean().optional(),
         codexSync: z.boolean().optional(),
         codexHandoff: z.boolean().optional(),
         // COMPAT(forgeProviders): added in v0.2.0-beta.1. Drop the gate after
@@ -5152,6 +5159,18 @@ export const CodexImportStartResponseSchema = z.object({
 export const CodexImportStatusResponseSchema = z.object({
   type: z.literal("agent.codex.get_import.response"),
   payload: z.object({ requestId: z.string(), job: CodexImportJobSchema.nullable() }),
+});
+
+const CodexSectionSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  threadIds: z.array(z.string()),
+});
+export type CodexSection = z.infer<typeof CodexSectionSchema>;
+
+const CodexSectionsResponseSchema = z.object({
+  type: z.literal("agent.codex.list_sections.response"),
+  payload: z.object({ requestId: z.string(), sections: z.array(CodexSectionSchema) }),
 });
 
 // COMPAT(workspaceProjects): added in v0.1.97, drop the optional gate when floor >= v0.1.97.
@@ -8453,6 +8472,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   CodexHandoffResponseSchema,
   CodexImportStartResponseSchema,
   CodexImportStatusResponseSchema,
+  CodexSectionsResponseSchema,
   FetchWorkspacesResponseMessageSchema,
   FetchWorkspaceResponseMessageSchema,
   ProjectAddResponseSchema,

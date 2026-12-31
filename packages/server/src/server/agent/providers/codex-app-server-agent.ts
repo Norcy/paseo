@@ -3,6 +3,7 @@ import { projectAgentMessages } from "../agent-messages/index.js";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import { CodexBackgroundInventory } from "./codex/background-inventory.js";
+import { CODEX_CONVERSATION_SOURCES, readCodexSections } from "./codex/sections.js";
 import {
   type CodexPromptInput,
   type CodexSkillPromptBlock,
@@ -1088,7 +1089,7 @@ async function readCodexThreadWindow(
     const response = toObjectRecord(
       await client.request("thread/list", {
         limit: Math.min(100, window.limit - threads.size),
-        sourceKinds: ["cli", "vscode", "appServer", "unknown"],
+        sourceKinds: CODEX_CONVERSATION_SOURCES,
         // Rank the window by last use. Codex pages by creation time by default,
         // which drops an old conversation that is still being worked in.
         // Older Codex builds ignore the unknown key and keep that order.
@@ -9263,6 +9264,16 @@ export class CodexAppServerAgentClient implements AgentClient {
     } finally {
       context?.signal.removeEventListener("abort", handleAbort);
       await dispose();
+    }
+  }
+
+  async listCodexSections(threadIds: ReadonlySet<string>) {
+    const home = codexStartupStateDirKey(buildCodexAppServerEnv(this.runtimeSettings));
+    const client = await this.startAppServer({ signal: AbortSignal.timeout(15_000) });
+    try {
+      return await readCodexSections(client, threadIds, home, this.logger);
+    } finally {
+      await client.dispose();
     }
   }
 

@@ -3350,6 +3350,14 @@ export class DaemonClientCore {
     });
   }
 
+  async listCodexSections() {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"agent.codex.list_sections.response">({
+        message: { type: "agent.codex.list_sections.request" },
+      });
+    return payload.sections;
+  }
+
   async startCodexImport(retryIds?: string[]): Promise<CodexImportJob> {
     const requestId = this.createRequestId();
     return this.sendRequest({

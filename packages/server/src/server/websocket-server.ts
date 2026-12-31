@@ -2704,6 +2704,7 @@ export class VoiceAssistantWebSocketServer {
         importSessionSearch: true,
         codexBulkImport: true,
         codexImportResults: true,
+        codexSections: true,
         codexSync: true,
         codexHandoff: process.platform === "darwin",
         // COMPAT(forgeProviders): added in v0.2.0-beta.1. Drop the gate after

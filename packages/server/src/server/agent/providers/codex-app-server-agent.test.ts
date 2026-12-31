@@ -3414,6 +3414,54 @@ describe("Codex app-server provider", () => {
     expect(kill).toHaveBeenCalled();
   });
 
+  test("keeps Codex section order and appends only unassigned scheduled conversations", async () => {
+    const home = await mkdtemp(path.join(tmpdir(), "codex-sections-"));
+    const { DatabaseSync } = await import("node:sqlite");
+    mkdirSync(path.join(home, "sqlite"));
+    const db = new DatabaseSync(path.join(home, "sqlite", "codex.db"));
+    db.exec(`
+      CREATE TABLE automations(target_thread_id TEXT, status TEXT);
+      INSERT INTO automations VALUES ('assigned', 'ACTIVE'), ('paused', 'PAUSED'), ('missing', 'ACTIVE');
+      CREATE TABLE automation_runs(thread_id TEXT);
+      INSERT INTO automation_runs VALUES ('run'), ('run');
+    `);
+    db.close();
+    const appServer = createFakeCodexAppServer({
+      "threadSection/list": vi
+        .fn()
+        .mockResolvedValueOnce({ data: [{ id: "work", name: "工作" }], nextCursor: "s2" })
+        .mockResolvedValueOnce({ data: [{ id: "jobs", name: "定时" }], nextCursor: null }),
+      "thread/list": vi
+        .fn()
+        .mockResolvedValueOnce({ data: [{ id: "assigned" }, { id: "other" }], nextCursor: "t2" })
+        .mockResolvedValueOnce({ data: [{ id: "first" }], nextCursor: null })
+        .mockResolvedValueOnce({ data: [{ id: "manual" }], nextCursor: null }),
+    });
+    const provider = createProviderWithFakeAppServer(appServer, {
+      runtimeSettings: { env: { CODEX_HOME: home } },
+    });
+    try {
+      const ids = new Set(["first", "assigned", "manual", "paused", "run"]);
+      expect(await provider.listCodexSections(ids)).toEqual([
+        { id: "work", name: "工作", threadIds: ["assigned", "first"] },
+        { id: "jobs", name: "定时", threadIds: ["manual", "paused", "run"] },
+      ]);
+      expect(appServer.requests()).toContainEqual(
+        expect.objectContaining({
+          method: "thread/list",
+          params: expect.objectContaining({
+            sectionId: "work",
+            sortKey: "section_position",
+            cursor: "t2",
+          }),
+        }),
+      );
+      appServer.assertNoErrors();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   test("reads native archives across pages without resuming threads", async () => {
     const requests: unknown[] = [];
     const appServer = createFakeCodexAppServer({

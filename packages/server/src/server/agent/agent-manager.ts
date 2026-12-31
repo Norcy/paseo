@@ -1900,6 +1900,29 @@ export class AgentManager {
     }
   }
 
+  async listCodexSections() {
+    const client = this.clients.get("codex");
+    if (!client?.listCodexSections || this.providerEnabled.get("codex") === false) {
+      return [];
+    }
+    // 只把 Paseo 能展示的当前线程交给分区查询，避免下发未导入、已归档或回退前的线程。
+    const threadIds = new Set<string>();
+    for (const record of await this.requireRegistry().listActive()) {
+      if (
+        record.provider === "codex" &&
+        record.persistence &&
+        !record.internal &&
+        !record.background
+      ) {
+        threadIds.add(record.persistence.sessionId);
+      }
+    }
+    if (!threadIds.size) {
+      return [];
+    }
+    return client.listCodexSections(threadIds);
+  }
+
   async listImportableSessions(
     options?: ImportablePersistedAgentQueryOptions,
   ): Promise<ManagedImportableSessionsResult> {
