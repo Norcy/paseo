@@ -1680,6 +1680,35 @@ function useProjectRemoval(project: SidebarProjectEntry, displayName: string) {
   return { isRemovingProject, handleRemoveProject };
 }
 
+export function SidebarConversationSectionHeader({
+  sectionKey,
+  name,
+  collapsed,
+  onToggleCollapsed,
+}: {
+  sectionKey: string;
+  name: string;
+  collapsed: boolean;
+  onToggleCollapsed: (key: string) => void;
+}) {
+  const onPress = useCallback(() => {
+    onToggleCollapsed(sectionKey);
+  }, [onToggleCollapsed, sectionKey]);
+  return (
+    <PressHighlight
+      style={styles.projectRow}
+      highlightStyle={styles.projectRowPressed}
+      onPress={onPress}
+    >
+      <ProjectRowTitle
+        displayName={name}
+        chevron={collapsed ? "expand" : "collapse"}
+        showCollapseIndicator
+      />
+    </PressHighlight>
+  );
+}
+
 export function SidebarProjectHeader({
   project,
   collapsed,

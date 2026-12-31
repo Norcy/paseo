@@ -5,6 +5,7 @@ import {
   resolveConversationActivityTime,
   selectActivityConversations,
 } from "./mobile-conversation-activity";
+import { groupConversations, indexCodexThreads } from "./mobile-conversation-groups";
 
 const NOW = Date.parse("2026-12-25T12:00:00.000Z");
 
@@ -39,6 +40,59 @@ function createAgent(overrides: Partial<Agent> & Pick<Agent, "id">): Agent {
     ...overrides,
   };
 }
+
+test("按主机和线程匹配分区，保留手动顺序，定时任务移出后不留空目录", () => {
+  const project = {
+    viewKey: "repo",
+    projectName: "Repo",
+    projectKind: "git" as const,
+    iconWorkingDir: "/repo",
+    hosts: [],
+    workspaces: [],
+  };
+  const first = createAgent({ id: "a", persistence: { provider: "codex", sessionId: "t1" } });
+  const second = createAgent({ id: "b", persistence: { provider: "codex", sessionId: "t2" } });
+  const job = createAgent({ id: "j", persistence: { provider: "codex", sessionId: "task" } });
+  const otherHost = createAgent({ ...job, serverId: "host-2" });
+  const local = createAgent({ id: "local" });
+  const projects = [
+    { project, entries: [first, otherHost, second, local] },
+    {
+      project: { ...project, viewKey: "task-dir", projectKind: "non_git" as const },
+      entries: [job],
+    },
+    { project: { ...project, viewKey: "empty" }, entries: [] },
+  ];
+  const groups = groupConversations(projects, [
+    {
+      serverId: "host-1",
+      threads: indexCodexThreads(projects).get("host-1")!,
+      sections: [
+        { id: "s1", name: "工作", threadIds: ["t2", "gone", "t1"] },
+        { id: "s2", name: "定时", threadIds: ["task"] },
+      ],
+    },
+  ]);
+  expect(
+    groups.map((group) => {
+      return [group.name, group.entries];
+    }),
+  ).toEqual([
+    ["工作", [second, first]],
+    ["定时", [job]],
+    ["Repo", [otherHost, local]],
+    ["Repo", []],
+  ]);
+  expect(
+    groupConversations(projects, []).map((group) => {
+      return group.entries;
+    }),
+  ).toEqual(
+    projects.map((group) => {
+      return group.entries;
+    }),
+  );
+});
 
 describe("resolveConversationActivityTime", () => {
   test("takes the latest timestamp across agent fields and live activity", () => {

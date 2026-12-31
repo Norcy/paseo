@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { subscribeToRelativeTimeTick } from "@/utils/relative-time-ticker";
 import { useToast } from "@/contexts/toast-context";
+import { useFetchQueries } from "@/data/query";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
+import { useShallow } from "zustand/shallow";
+import { hostSupportsFeature } from "@/runtime/host-features";
+import { useHostRuntimeConnectionStatuses } from "@/runtime/host-runtime";
+import type { CodexSection } from "@getpaseo/protocol/messages";
+import { groupConversations, indexCodexThreads } from "./mobile-conversation-groups";
 import { prepareProjectConversation } from "@/projects/prepare-project-conversation";
 import CircleAlert from "lucide-react-native/icons/circle-alert";
 import ListFilter from "lucide-react-native/icons/list-filter";
@@ -13,6 +20,7 @@ import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { getStatusDotColor } from "@/utils/status-dot-color";
 import { STATUS_INDICATOR_FILLED_DOT_SIZE } from "@/utils/status-indicator-geometry";
 import {
+  SidebarConversationSectionHeader,
   SidebarProjectHeader,
   SidebarProjectCreateButton,
 } from "@/components/sidebar-workspace-list";
@@ -38,11 +46,6 @@ import {
   resolveConversationActivityTime,
   selectActivityConversations,
 } from "./mobile-conversation-activity";
-
-interface ConversationGroup {
-  project: SidebarProjectEntry;
-  entries: Agent[];
-}
 
 export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
   const { t } = useTranslation();
@@ -86,8 +89,8 @@ export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
   const toggleProjectCollapsed = useSidebarCollapsedSectionsStore((state) => {
     return state.toggleProjectCollapsed;
   });
-  const groups = useMemo(() => {
-    return projects.map((project): ConversationGroup => {
+  const projectGroups = useMemo(() => {
+    return projects.map((project) => {
       const entries: Agent[] = [];
       for (const host of project.hosts) {
         const session = sessions[host.serverId];
@@ -113,6 +116,45 @@ export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
       return { project, entries };
     });
   }, [agentLastActivity, projects, sessions]);
+  // 关闭同步面板后仍可能连续导入对话。按主机合并变化，把线程集合放进查询键，避免复用导入前尚未返回的请求。
+  const threadsByHost = useMemo(() => {
+    return indexCodexThreads(projectGroups);
+  }, [projectGroups]);
+  const selectThreadKeys = useShallow((hosts: typeof threadsByHost) => {
+    return new Map(
+      Array.from(hosts, ([serverId, threads]) => {
+        return [serverId, [...threads.keys()].sort().join("\n")] as const;
+      }),
+    );
+  });
+  const threadKeys = useDebouncedValue(selectThreadKeys(threadsByHost), 600);
+  const serverIds = [...threadsByHost.keys()];
+  const statuses = useHostRuntimeConnectionStatuses(serverIds);
+  const sections = useFetchQueries<CodexSection[]>(
+    serverIds.map((serverId) => {
+      const session = sessions[serverId];
+      const client = session?.client;
+      return {
+        queryKey: ["codexSections", serverId, threadKeys.get(serverId)],
+        enabled: Boolean(
+          client &&
+          threadKeys.has(serverId) &&
+          statuses.get(serverId) === "online" &&
+          hostSupportsFeature(session.serverInfo, "codexSections"),
+        ),
+        queryFn: async () => {
+          if (!client) {
+            throw new Error("Host disconnected");
+          }
+          return client.listCodexSections();
+        },
+        dataShape: "value",
+        staleTimeMs: 15_000,
+        refetchOnWindowFocus: true,
+        retry: false,
+      };
+    }),
+  );
   useEffect(() => {
     if (activityOnly) {
       return subscribeToRelativeTimeTick("minute", () => {
@@ -124,7 +166,7 @@ export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
     if (!activityOnly) {
       return [];
     }
-    const entries = groups.flatMap((group) => {
+    const entries = projectGroups.flatMap((group) => {
       return group.entries;
     });
     return selectActivityConversations({
@@ -134,7 +176,7 @@ export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
       },
       now: activityNow,
     });
-  }, [activityOnly, activityNow, groups, sessions]);
+  }, [activityOnly, activityNow, projectGroups, sessions]);
   const emptyLabel = t("sidebar.empty.noConversations", "No conversations yet");
   const newLabel = t("sidebar.actions.newConversation", "New conversation");
   const headerTitle = activityOnly
@@ -159,20 +201,36 @@ export function MobileConversationList({ onSelect }: { onSelect: () => void }) {
         );
       });
     }
-  } else if (groups.length === 0) {
+  } else if (projectGroups.length === 0) {
     listContent = <Text style={styles.empty}>{emptyLabel}</Text>;
   } else {
+    const groups = groupConversations(
+      projectGroups,
+      Array.from(threadsByHost, ([serverId, threads], index) => {
+        return { serverId, threads, sections: sections[index]?.data ?? [] };
+      }),
+    );
     listContent = groups.map((group) => {
+      const collapsed = collapsedProjectKeys.has(group.key);
       return (
-        <View key={group.project.viewKey} style={styles.group}>
-          <ProjectGroupHeader
-            project={group.project}
-            newLabel={newLabel}
-            onSelect={onSelect}
-            collapsed={collapsedProjectKeys.has(group.project.viewKey)}
-            onToggleCollapsed={toggleProjectCollapsed}
-          />
-          {!collapsedProjectKeys.has(group.project.viewKey) &&
+        <View key={group.key} style={styles.group}>
+          {group.project ? (
+            <ProjectGroupHeader
+              project={group.project}
+              newLabel={newLabel}
+              onSelect={onSelect}
+              collapsed={collapsed}
+              onToggleCollapsed={toggleProjectCollapsed}
+            />
+          ) : (
+            <SidebarConversationSectionHeader
+              sectionKey={group.key}
+              name={group.name}
+              collapsed={collapsed}
+              onToggleCollapsed={toggleProjectCollapsed}
+            />
+          )}
+          {!collapsed &&
             group.entries.map((agent) => {
               const active = selection?.serverId === agent.serverId && activeAgentId === agent.id;
               return (

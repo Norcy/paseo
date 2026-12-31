@@ -11,6 +11,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 import { useHostProjects } from "@/projects/host-projects";
+import { queryClient } from "@/data/query-client";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
@@ -49,6 +50,11 @@ export function CodexImportSheet({ serverId, onClose }: { serverId: string; onCl
   const lastRetry = useRef<string[] | undefined>(undefined);
   const started = useRef(false);
   const [job, setJob] = useState<CodexImportJob | null>(null);
+  useEffect(() => {
+    if (job?.status === "completed") {
+      void queryClient.invalidateQueries({ queryKey: ["codexSections", serverId] });
+    }
+  }, [job?.status, serverId]);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const mounted = useRef(true);
