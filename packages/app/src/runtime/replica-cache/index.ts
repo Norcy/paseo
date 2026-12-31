@@ -281,7 +281,7 @@ const StoredAgentSnapshotSchema = z.strictObject({
   currentModeId: z.string().nullable(),
   availableModes: z.array(z.never()).max(0),
   pendingPermissions: z.array(z.never()).max(0),
-  persistence: z.null(),
+  persistence: z.strictObject({ provider: z.literal("codex"), sessionId: z.string() }).nullable(),
   lastError: z.string().optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()),
@@ -434,11 +434,9 @@ const DirectoryCheckpointSchema = z.strictObject({
   agents: DirectoryCursorSchema.optional(),
 });
 
-// A checkpoint is trusted only when this version wrote it. Earlier writers could store one for a
-// directory the cache no longer held: unversioned ones after an overlapping refresh, version 1
-// after an eviction, version 2 after another tab evicted the host. Rejecting them revalidates
-// directory contents once without evicting cached rows or timelines.
-const DIRECTORY_CHECKPOINT_VERSION = 3;
+// 只信任当前版本写入的同步位置。早期版本可能缺少目录记录，版本 3 及之前还缺少 Codex 线程 ID。
+// 升级后保留本地对话和历史，首次连接重新拉取完整目录，否则未变化的对话会一直留在项目里。
+const DIRECTORY_CHECKPOINT_VERSION = 4;
 
 const StoredDirectoryCheckpointSchema = z.strictObject({
   version: z.literal(DIRECTORY_CHECKPOINT_VERSION),
@@ -776,6 +774,11 @@ function serializeAgentCapabilities(
 }
 
 function serializeAgent(agent: Agent): StoredAgent {
+  // 增量同步不会重发未变化的对话。侧栏需要用 Codex 线程 ID 匹配分区，无需缓存原生句柄和附加信息。
+  let persistence: StoredAgent["snapshot"]["persistence"] = null;
+  if (agent.provider === "codex" && agent.persistence) {
+    persistence = { provider: "codex", sessionId: agent.persistence.sessionId };
+  }
   const snapshot = {
     id: agent.id,
     provider: agent.provider,
@@ -799,7 +802,7 @@ function serializeAgent(agent: Agent): StoredAgent {
     currentModeId: agent.currentModeId,
     availableModes: [],
     pendingPermissions: [],
-    persistence: null,
+    persistence,
     ...(agent.lastError ? { lastError: agent.lastError } : {}),
     title: agent.title,
     labels: agent.labels,

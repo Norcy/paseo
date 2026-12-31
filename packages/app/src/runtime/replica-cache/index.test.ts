@@ -363,6 +363,34 @@ describe("ReplicaCache", () => {
     expect(restored?.range).toBeNull();
   });
 
+  it("restores only the Codex thread identity used for sections after a restart", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    const baseline = directory();
+    const codex = agent();
+    codex.persistence = {
+      provider: "codex",
+      sessionId: "thread-1",
+      nativeHandle: "native-handle",
+      metadata: { detail: "provider-only" },
+    };
+    baseline.agents.set(codex.id, codex);
+    const other = agent("agent-2");
+    other.provider = "claude";
+    other.persistence = { provider: "claude", sessionId: "session-2" };
+    baseline.agents.set(other.id, other);
+    writer.replaceDirectoryBaseline(SERVER_ID, baseline);
+    await writer.flush();
+
+    const restored = await createCache(storage).readDirectory(SERVER_ID);
+    expect(restored.checkpoint).toEqual(baseline.checkpoint);
+    expect(restored.agents.get(codex.id)?.persistence).toEqual({
+      provider: "codex",
+      sessionId: "thread-1",
+    });
+    expect(restored.agents.get(other.id)?.persistence).toBeNull();
+  });
+
   it("preserves workspace parentage and its checkpoint across cache reopen", async () => {
     const storage = new MemoryStorage();
     const writer = createCache(storage);
@@ -470,6 +498,12 @@ describe("ReplicaCache", () => {
     [
       "before the eviction fix",
       (checkpoint: DirectoryCheckpoint): unknown => ({ version: 1, cursors: checkpoint }),
+    ],
+    [
+      "before Codex thread IDs were cached",
+      (checkpoint: DirectoryCheckpoint): unknown => {
+        return { version: 3, cursors: checkpoint };
+      },
     ],
   ])(
     "rejects checkpoints written %s without discarding cached rows or timelines",
