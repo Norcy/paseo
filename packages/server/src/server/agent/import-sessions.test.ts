@@ -1124,18 +1124,18 @@ test("manual sync reports archived and updated chats and isolates history failur
   importer.start({
     list: async (onArchived) => {
       onArchived({ sessionId: "gone", agentId: "gone", title: "Gone", cwd: "/repo" });
-      return ["changed", "conflict", "same"].map((id) => {
+      return ["changed", "conflict", "same", "restored"].map((id) => {
         return { providerHandleId: id, title: id, cwd: "/repo", firstPromptPreview: null };
       });
     },
     find: async (id) => {
-      return { agentId: id, archived: false };
+      return { agentId: id, archived: id === "restored", canRestore: true };
     },
     sync: async (id) => {
       if (id === "conflict") {
         throw new Error("History mismatch");
       }
-      return id === "changed";
+      return id === "changed" || id === "restored";
     },
     import: vi.fn(),
   });
@@ -1143,9 +1143,14 @@ test("manual sync reports archived and updated chats and isolates history failur
     expect(importer.get()?.status).toBe("completed");
   });
   expect(importer.get()).toMatchObject({
-    total: 4,
-    skipped: 3,
-    results: [{ change: "archived" }, { change: "updated" }, { sessionId: "same" }],
+    total: 5,
+    skipped: 4,
+    results: [
+      { change: "archived" },
+      { change: "updated" },
+      { sessionId: "same" },
+      { agentId: "restored", status: "existing", change: "updated" },
+    ],
     failures: [{ sessionId: "conflict", error: "History mismatch" }],
   });
 });

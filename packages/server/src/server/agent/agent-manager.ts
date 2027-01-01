@@ -3421,10 +3421,23 @@ export class AgentManager {
     return { history, result };
   }
 
+  private canSyncCodexConversation(
+    record: StoredAgentRecord,
+    sessionId: string,
+    syncStartedAt: number,
+  ): boolean {
+    // 列表只包含 Codex 未归档线程。同步期间新发生的归档优先，避免旧列表把它撤销。
+    if (record.archivedAt && Date.parse(record.archivedAt) >= syncStartedAt) {
+      return false;
+    }
+    return !this.hasInFlightRun(record.id) && !isCodexHandoffPending(this, sessionId);
+  }
+
   async syncCodexConversation(
     agentId: string,
     sessionId: string,
     title: string | null,
+    syncStartedAt: number,
   ): Promise<boolean> {
     return this.runLifecycleMutation(agentId, async () => {
       const registry = this.requireRegistry();
@@ -3432,11 +3445,9 @@ export class AgentManager {
       // 回退前的线程也能查到同一条对话，只能用当前线程补齐历史，否则会把撤回的消息重新写入。
       if (
         !record ||
-        record.archivedAt ||
         record.provider !== "codex" ||
         record.persistence?.sessionId !== sessionId ||
-        this.hasInFlightRun(agentId) ||
-        isCodexHandoffPending(this, sessionId)
+        !this.canSyncCodexConversation(record, sessionId, syncStartedAt)
       ) {
         return false;
       }
@@ -3463,11 +3474,14 @@ export class AgentManager {
           throw new Error("Codex history is busy: " + result.kind);
         }
         const nextTitle = title?.trim() || record.title;
-        if (result.kind === "unchanged" && nextTitle === record.title) {
-          return false;
-        }
         if (result.kind === "appended") {
           await this.applyProviderSubagentHistory(agentId, history.subagents, { dispatch: true });
+        }
+        if (record.archivedAt) {
+          return await this.unarchiveSnapshotUnlocked(agentId, { codexSync: { title: nextTitle } });
+        }
+        if (result.kind === "unchanged" && nextTitle === record.title) {
+          return false;
         }
         if (live) {
           this.touchUpdatedAt(live);
@@ -4637,7 +4651,11 @@ export class AgentManager {
 
   private async unarchiveSnapshotUnlocked(
     agentId: string,
-    updates?: { workspaceId?: string; labels?: AgentLabelPatch },
+    updates?: {
+      workspaceId?: string;
+      labels?: AgentLabelPatch;
+      codexSync?: { title: StoredAgentRecord["title"] };
+    },
   ): Promise<boolean> {
     const registry = this.requireRegistry();
     const record = await registry.get(agentId);
@@ -4655,10 +4673,14 @@ export class AgentManager {
 
     let nextRecord: StoredAgentRecord;
     try {
-      await this.syncNativeArchiveState(record.provider, record.persistence, "restore");
+      // 同步已从 Codex 活动列表确认撤销归档，只更新本地，避免向桌面端重复请求恢复。
+      if (!updates?.codexSync) {
+        await this.syncNativeArchiveState(record.provider, record.persistence, "restore");
+      }
 
       nextRecord = {
         ...record,
+        ...updates?.codexSync,
         ...(updates?.workspaceId ? { workspaceId: updates.workspaceId } : {}),
         ...(updates?.labels ? { labels: applyRecordPatch(record.labels, updates.labels) } : {}),
         archivedAt: null,

@@ -613,17 +613,24 @@ test.each(["live", "closed"])(
       if (residency === "closed") {
         await manager.closeAgent(agent.id);
       }
+      const started = Date.now();
       const resume = vi.spyOn(client, "resumeSession");
-      expect(await manager.syncCodexConversation(agent.id, "previous", "Wrong")).toBe(false);
+      expect(await manager.syncCodexConversation(agent.id, "previous", "Wrong", started)).toBe(
+        false,
+      );
       expect(resume).not.toHaveBeenCalled();
-      expect(await manager.syncCodexConversation(agent.id, id, "Renamed")).toBe(true);
+      expect(await manager.syncCodexConversation(agent.id, id, "Renamed", started)).toBe(true);
       expect(resume.mock.calls[0]?.[3]).toEqual({
         purpose: "history",
         requireCompleteHistory: true,
       });
       expect((await storage.get(agent.id))?.title).toBe("Renamed");
-      expect(await manager.syncCodexConversation(agent.id, id, null)).toBe(false);
+      expect(await manager.syncCodexConversation(agent.id, id, null, started)).toBe(false);
       expect(Boolean(manager.getAgent(agent.id))).toBe(residency === "live");
+      await manager.archiveSnapshot(agent.id, new Date(started).toISOString());
+      expect(await manager.syncCodexConversation(agent.id, id, null, started)).toBe(false);
+      expect(await manager.syncCodexConversation(agent.id, id, null, started + 1)).toBe(true);
+      expect(await storage.get(agent.id)).toMatchObject({ archivedAt: null, title: "Renamed" });
     } finally {
       for (const agent of manager.listAgents()) {
         await manager.closeAgent(agent.id);

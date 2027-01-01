@@ -5746,6 +5746,7 @@ export class Session {
       });
       return;
     }
+    const syncStartedAt = Date.now();
     const job = importer.start(
       {
         list: async (onArchived) => {
@@ -5776,6 +5777,7 @@ export class Session {
             agentId,
             session.providerHandleId,
             session.title,
+            syncStartedAt,
           );
         },
         find: async (sessionId) => {
@@ -5786,9 +5788,24 @@ export class Session {
             records.find((entry) => {
               return !entry.archivedAt;
             }) ?? records[0];
-          if (record) {
-            return { agentId: record.id, archived: Boolean(record.archivedAt) };
+          if (!record) {
+            return;
           }
+          if (!record.archivedAt) {
+            return { agentId: record.id, archived: false };
+          }
+          // 整组归档时不能只恢复其中一条，否则活动列表找不到它所属的项目。
+          const workspace =
+            record.workspaceId && (await this.workspaceRegistry.get(record.workspaceId));
+          const project =
+            workspace &&
+            !workspace.archivedAt &&
+            (await this.projectRegistry.get(workspace.projectId));
+          return {
+            agentId: record.id,
+            archived: true,
+            canRestore: Boolean(project && !project.archivedAt),
+          };
         },
         import: async (session) => {
           if (!(await stat(session.cwd)).isDirectory())

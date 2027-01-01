@@ -18,7 +18,9 @@ interface CodexImportDependencies {
     }) => void,
   ) => Promise<CodexImportCandidate[]>;
   sync: (agentId: string, session: CodexImportCandidate) => Promise<boolean>;
-  find: (sessionId: string) => Promise<{ agentId: string; archived: boolean } | undefined>;
+  find: (
+    sessionId: string,
+  ) => Promise<{ agentId: string; archived: boolean; canRestore?: boolean } | undefined>;
   import: (
     session: CodexImportCandidate,
   ) => Promise<{ agentId: string; createdWorkspace: boolean }>;
@@ -104,7 +106,7 @@ export class CodexSessionImport {
         title,
         cwd: session.cwd,
         agentId: existing.agentId,
-        status: existing.archived ? "archived" : "existing",
+        status: existing.archived && !updated ? "archived" : "existing",
         ...(updated ? { change: "updated" as const } : {}),
       });
       job.skipped++;
@@ -204,7 +206,9 @@ export class CodexSessionImport {
         const existing = await deps.find(id);
         if (existing) {
           try {
-            const updated = !existing.archived && (await deps.sync(existing.agentId, session));
+            const updated =
+              (!existing.archived || existing.canRestore) &&
+              (await deps.sync(existing.agentId, session));
             linked(session, title, existing, updated);
           } catch (error) {
             job.failures.push({
